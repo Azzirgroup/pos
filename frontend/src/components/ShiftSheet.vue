@@ -640,46 +640,6 @@ const CASH_IN_TYPES = ['Neighbour Refund', 'Credit Payment']
 				</div>
 			</div>
 
-			<!-- Said before the drawer is counted, not discovered afterwards.
-			     A refund reduces what the till should hold, so a cashier facing
-			     an expected figure they cannot explain is owed the reason —
-			     especially when the sale being reversed belongs to another day
-			     and nothing else on this screen would ever mention it. -->
-			<div
-				v-if="summary?.trading?.returns_count"
-				class="flex flex-col gap-1 rounded-xl bg-surface-amber-1 px-3 py-2.5 text-p-xs"
-			>
-				<div class="flex items-baseline justify-between gap-2">
-					<span class="font-medium text-ink-amber-3">
-						{{ summary.trading.returns_count }}
-						{{ summary.trading.returns_count === 1 ? 'refund' : 'refunds' }}
-						taken off this shift
-					</span>
-					<span class="tabular font-semibold text-ink-amber-3">
-						{{ fmtMoneyShort(summary.trading.returns_total) }}
-					</span>
-				</div>
-				<div v-for="r in summary.trading.returns" :key="r.name" class="flex flex-col gap-0.5">
-					<div class="flex items-baseline justify-between gap-2 text-ink-gray-7">
-						<span class="min-w-0 truncate">{{ r.name }}</span>
-						<span class="tabular shrink-0">{{ fmtMoney(r.amount) }}</span>
-					</div>
-					<div v-if="r.against" class="text-ink-gray-6">
-						against {{ r.against }}
-						<span v-if="r.earlier_day" class="font-medium text-ink-amber-3">
-							· sold {{ r.against_date }}, an earlier day
-						</span>
-						<span v-else-if="r.against_date">· sold {{ r.against_date }}</span>
-					</div>
-				</div>
-				<div class="flex items-baseline justify-between gap-2 border-t border-outline-gray-2 pt-1.5">
-					<span class="text-ink-gray-6">Net taken</span>
-					<span class="tabular font-semibold text-ink-gray-9">
-						{{ fmtMoney(summary.grand_total || 0) }}
-					</span>
-				</div>
-			</div>
-
 			<!-- Three things move money at a till; this is which one you are
 			     looking at. Counts on the tabs so nothing needs opening to be
 			     noticed. -->
