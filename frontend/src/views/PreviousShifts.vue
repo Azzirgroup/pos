@@ -845,8 +845,13 @@ function notify(message, tone = 'good') {
 					<div class="grid grid-cols-2 gap-2">
 						<div class="rounded-xl bg-surface-gray-2 px-3 py-2">
 							<div class="text-p-xs text-ink-gray-6">Sales</div>
+							<!-- Sold, not netted. A credit note is a negative invoice, so
+							     this used to be sales minus refunds under the word
+							     "Sales" — and a refund of an older sale quietly ate a
+							     day it had nothing to do with. The refunds are below. -->
 							<div class="tabular text-p-base font-semibold text-ink-gray-9">
-								{{ activity.invoice_count }} · {{ fmtMoneyShort(activity.grand_total) }}
+								{{ activity.trading?.sales_count ?? activity.invoice_count }} ·
+								{{ fmtMoneyShort(activity.trading?.sales_total ?? activity.grand_total) }}
 							</div>
 						</div>
 						<div class="rounded-xl bg-surface-gray-2 px-3 py-2">
@@ -855,6 +860,54 @@ function notify(message, tone = 'good') {
 								{{ activity.credit?.count || 0 }} ·
 								{{ fmtMoneyShort(activity.credit?.outstanding || 0) }}
 							</div>
+						</div>
+					</div>
+
+					<!-- Refunds, named rather than buried in the sales figure.
+					     Each one says which sale it reverses and when that sale was
+					     made: a return against an earlier day is the single thing
+					     most likely to make a shift's takings look wrong, and until
+					     now the screen gave no sign one was there. -->
+					<div v-if="activity.trading?.returns_count" class="flex flex-col gap-1.5 rounded-xl bg-surface-amber-1 px-3 py-2.5">
+						<div class="flex items-baseline justify-between gap-2">
+							<span class="text-p-xs font-medium text-ink-amber-3">
+								Refunds
+								<template v-if="activity.trading.returns_count > 1">
+									({{ activity.trading.returns_count }})
+								</template>
+							</span>
+							<span class="tabular text-p-base font-semibold text-ink-amber-3">
+								{{ fmtMoneyShort(activity.trading.returns_total) }}
+							</span>
+						</div>
+						<!-- Amount on the same line as the document it belongs to; the
+						     sale it reverses goes underneath. Wrapping them all into one
+						     line left the figure stranded on a row of its own. -->
+						<div
+							v-for="r in activity.trading.returns"
+							:key="r.name"
+							class="flex flex-col gap-0.5 text-p-xs"
+						>
+							<div class="flex items-baseline justify-between gap-2">
+								<span class="min-w-0 truncate text-ink-gray-7">{{ r.name }}</span>
+								<span class="tabular shrink-0 text-ink-gray-7">{{ fmtMoney(r.amount) }}</span>
+							</div>
+							<div v-if="r.against" class="text-ink-gray-6">
+								against {{ r.against }}
+								<span v-if="r.earlier_day" class="font-medium text-ink-amber-3">
+									· sold {{ r.against_date }}, an earlier day
+								</span>
+								<span v-else-if="r.against_date">· sold {{ r.against_date }}</span>
+							</div>
+						</div>
+						<!-- The number the drawer is actually reconciled against. The
+						     money left today whatever day the sale was, so the net is
+						     still the truth; it just should not be called "sales". -->
+						<div class="mt-0.5 flex items-baseline justify-between gap-2 border-t border-outline-gray-2 pt-1.5 text-p-xs">
+							<span class="text-ink-gray-6">Net taken</span>
+							<span class="tabular font-semibold text-ink-gray-9">
+								{{ fmtMoney(activity.grand_total) }}
+							</span>
 						</div>
 					</div>
 

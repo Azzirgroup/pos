@@ -154,6 +154,123 @@ def _run(r):
 	_outbox(r)
 	_payment_dates(r)
 	_no_double_posting(r, item)
+	_returns_split(r, item)
+
+
+def _returns_split(r, item):
+	"""A refund must not hide inside the word "sales".
+
+	A credit note is a Sales Invoice with a negative total, so a shift that
+	simply sums its invoices reports sales-minus-refunds and calls it sales. On
+	the live shop a 219,100 return against the previous day turned a 277,255 day
+	into 58,155, with nothing on the screen to say a refund was in there — the
+	figure looked like the ledger had broken.
+
+	The net is still correct and is still what the drawer reconciles against:
+	the money really did leave today, whatever day the sale was. What is
+	asserted here is that the parts are reported alongside it.
+	"""
+	from cosmestics.api.returns import create_sales_return
+	from cosmestics.api.shift import (
+		_trading,
+		get_closing_summary,
+		get_open_shift,
+		get_profiles,
+		open_shift,
+		shift_activity,
+	)
+	from cosmestics.api.pos import submit_sale
+
+	print()
+	# Earlier sections close their shift as part of what they test, and this
+	# shop does not require one to sell — so `_ensure_sellable_shift` would do
+	# nothing and the whole check would quietly skip. A check that silently
+	# does not run is worse than no check, so it opens one itself.
+	if not get_open_shift():
+		profiles = get_profiles()
+		if not profiles:
+			print("  SKIP: no till profile to open a shift on")
+			return
+		settings = frappe.get_cached_doc("Cosmestics POS Settings")
+		open_shift(
+			pos_profile=profiles[0]["name"],
+			balances=[{"mode_of_payment": settings.mode_cash, "opening_amount": 0}],
+		)
+
+	before = get_closing_summary()["trading"]
+
+	# Picked fresh rather than reusing the item passed in: by this point in the
+	# run the earlier sections have sold its stock down to nothing.
+	from cosmestics.setup.install import _default_warehouse
+
+	sellable = _stocked_item(_default_warehouse())
+	if not sellable:
+		print("  SKIP: nothing left in stock to sell and return")
+		return
+
+	sale = submit_sale(
+		items=[{"item_code": sellable.item_code, "qty": 1, "rate": 800, "discount_pct": 0}],
+		payment={"method": "cash", "tendered": 800, "change": 0},
+	)
+	refund = create_sales_return(invoice=sale["invoice"], refund_method="cash")
+	r.check("the return was made", flt(refund["refunded"]) == 800, str(refund["refunded"]))
+
+	summary = get_closing_summary()
+	t = summary["trading"]
+
+	r.check(
+		"the sale is counted as a sale",
+		flt(t["sales_total"]) - flt(before["sales_total"]) == 800,
+		f"{before['sales_total']} → {t['sales_total']}",
+	)
+	r.check(
+		"the refund is counted as a refund, not as negative sales",
+		flt(t["returns_total"]) - flt(before["returns_total"]) == -800,
+		f"{before['returns_total']} → {t['returns_total']}",
+	)
+	r.check(
+		"every invoice is on one side or the other",
+		t["sales_count"] + t["returns_count"] == summary["invoice_count"],
+		f"{t['sales_count']} + {t['returns_count']} vs {summary['invoice_count']}",
+	)
+	# The split must not quietly restate the figure the drawer is counted
+	# against — it is the same money, described.
+	r.check(
+		"the parts still add up to the net",
+		round(flt(t["sales_total"]) + flt(t["returns_total"]), 2)
+		== round(flt(summary["grand_total"]), 2),
+		f"{t['sales_total']} + {t['returns_total']} = {summary['grand_total']}",
+	)
+
+	listed = next((x for x in t["returns"] if x["name"] == refund["name"]), None)
+	r.check("the refund says which sale it reverses", bool(listed) and listed["against"] == sale["invoice"],
+	        str(listed and listed["against"]))
+	r.check("a same-day refund is not flagged as an older one",
+	        bool(listed) and listed["earlier_day"] is False, str(listed and listed["against_date"]))
+
+	# The flag that matters on the live case: a refund whose sale belongs to an
+	# earlier day is the one that makes a shift's takings look wrong.
+	older = _trading(
+		[
+			frappe._dict(name="SALE", grand_total=1000, is_return=0),
+			frappe._dict(
+				name="CN", grand_total=-1000, is_return=1,
+				return_against=sale["invoice"], posting_date=add_days(nowdate(), 1),
+			),
+		]
+	)
+	r.check(
+		"a refund against an earlier day is flagged as one",
+		older["returns"][0]["earlier_day"] is True,
+		f"sold {older['returns'][0]['against_date']}, refunded tomorrow",
+	)
+	r.check("and it does not contaminate the sales figure",
+	        flt(older["sales_total"]) == 1000, str(older["sales_total"]))
+
+	activity = shift_activity(shift=get_open_shift()["name"])
+	r.check("the shift dialog carries the same split",
+	        flt(activity["trading"]["returns_total"]) == flt(t["returns_total"]),
+	        str(activity["trading"]["returns_total"]))
 
 
 def _quote_message(r, item):

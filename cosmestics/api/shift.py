@@ -637,6 +637,9 @@ def get_closing_summary():
 		"invoice_count": len(invoices),
 		"grand_total": sum(flt(i.get("grand_total")) for i in invoices),
 		"total_quantity": sum(flt(i.get("total_qty")) for i in invoices),
+		# What that net figure is made of. The cashier counting the drawer is the
+		# first person who can catch a refund that should not have been in cash.
+		"trading": _trading(invoices),
 		# Credit sales never touch the drawer, so they are excluded from the
 		# expected amounts above and reported separately for visibility.
 		"credit": _credit_summary(shift["period_start_date"], end),
@@ -646,6 +649,68 @@ def get_closing_summary():
 		# Goods that arrived from next door during this shift. The unpaid ones are
 		# a debt opened at this counter and are the reason this block exists.
 		"neighbour": _neighbour_summary(shift["period_start_date"], end),
+	}
+
+
+def _trading(invoices) -> dict:
+	"""Sales and returns, told apart.
+
+	A credit note is a Sales Invoice with a negative total, so summing a shift's
+	invoices gives one net number — and that number is then reported as "sales".
+	A refund eats into it silently, and a refund of a sale from an earlier day
+	eats into a figure that is supposed to describe *this* day's trading. A
+	219,100 return against yesterday once turned a 277,255 day into 58,155 with
+	nothing on the screen to say why.
+
+	The arithmetic is unchanged: net is still what the drawer is reconciled
+	against, because the money really did leave today. The split is only so the
+	person reading it can see what the net is made of.
+
+	`against_date` is the original sale's own day, which is the part that makes
+	a return confusing: it is the one figure on the screen that belongs to some
+	other day's trading.
+	"""
+	sales = [i for i in invoices if not i.get("is_return")]
+	returns = [i for i in invoices if i.get("is_return")]
+
+	originals = {}
+	wanted = [r.get("return_against") for r in returns if r.get("return_against")]
+	if wanted:
+		originals = dict(
+			frappe.get_all(
+				"Sales Invoice",
+				filters={"name": ("in", wanted)},
+				fields=["name", "posting_date"],
+				as_list=True,
+			)
+		)
+
+	listed = []
+	for r in returns:
+		against = r.get("return_against")
+		against_date = originals.get(against)
+		listed.append(
+			{
+				"name": r.get("name"),
+				"amount": flt(r.get("grand_total")),
+				"against": against,
+				"against_date": str(against_date) if against_date else None,
+				# The whole point of showing the date: a return of something sold
+				# today is ordinary, a return of an older sale is the one that
+				# makes a day's figures look wrong.
+				"earlier_day": bool(against_date and getdate(against_date) < getdate(r.get("posting_date"))),
+			}
+		)
+	listed.sort(key=lambda r: r["amount"])
+
+	return {
+		"sales_count": len(sales),
+		"sales_total": flt(sum(flt(i.get("grand_total")) for i in sales)),
+		"returns_count": len(returns),
+		# Negative, as it is on the documents — this is a reduction, and writing
+		# it positive would invite someone to add it to the sales figure.
+		"returns_total": flt(sum(flt(i.get("grand_total")) for i in returns)),
+		"returns": listed,
 	}
 
 
@@ -1526,6 +1591,7 @@ def shift_activity(shift: str) -> dict:
 	modes.sort(key=lambda r: r["mode_of_payment"])
 
 	invoices = data.get("invoices", [])
+	trading = _trading(invoices)
 	return {
 		"shift": {
 			"name": opening.name,
@@ -1540,6 +1606,7 @@ def shift_activity(shift: str) -> dict:
 		"modes": modes,
 		"invoice_count": len(invoices),
 		"grand_total": flt(sum(flt(i.get("grand_total")) for i in invoices)),
+		"trading": trading,
 		"movements": summary,
 		"credit": _credit_summary(opening.period_start_date, end),
 		"neighbour": _neighbour_summary(opening.period_start_date, end),

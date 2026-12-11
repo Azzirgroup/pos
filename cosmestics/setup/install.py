@@ -1296,9 +1296,39 @@ def _default_warehouse() -> str | None:
 
 	company = frappe.defaults.get_global_default("company")
 
-	configured = frappe.db.get_single_value("Stock Settings", "default_warehouse")
+	# Asked for only when the field is really there. ERPNext dropped
+	# `default_warehouse` from Stock Settings after v16.50, and reading a field a
+	# Single does not have throws rather than returning nothing — so on a newer
+	# ERPNext this raised during install and migrate instead of falling through
+	# to the search below, which finds a perfectly good warehouse by itself.
+	configured = None
+	if frappe.get_meta("Stock Settings").has_field("default_warehouse"):
+		configured = frappe.db.get_single_value("Stock Settings", "default_warehouse")
 	if configured and _is_sellable_warehouse(configured, company):
 		return configured
+
+	# Then this shop's own answer, before guessing at one.
+	#
+	# When ERPNext removed `default_warehouse` it took the stored value with it,
+	# so a site that had been configured for months came back with nothing and
+	# fell through to the name-matching below — which picks "Stores" on a shop
+	# that sells off "Shop Floor" and holds no stock in Stores at all. Both of
+	# these are the shop saying, in its own records, which warehouse it sells
+	# from; neither is a guess.
+	for doctype, field in (
+		("Cosmestics POS Settings", "default_source_warehouse"),
+		("POS Profile", "warehouse"),
+	):
+		if not frappe.db.exists("DocType", doctype):
+			continue
+		if doctype == "POS Profile":
+			found = frappe.db.get_value(
+				"POS Profile", {"disabled": 0, **({"company": company} if company else {})}, "warehouse"
+			)
+		else:
+			found = frappe.db.get_single_value(doctype, field)
+		if found and _is_sellable_warehouse(found, company):
+			return found
 
 	filters = {"is_group": 0, "disabled": 0}
 	if company:
