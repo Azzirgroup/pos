@@ -589,9 +589,10 @@ def _default_balances(pos_profile):
 def get_closing_summary():
 	"""What the till *should* hold right now, per payment mode.
 
-	Expected = opening float + everything taken on that mode this shift. The
-	cashier counts the drawer against this; the difference is the whole point of
-	the exercise.
+	Expected = opening float + everything *sold* on that mode this shift, less
+	what was paid out of the drawer. Refunds are deliberately not netted in: a
+	credit note is not a negative sale, and letting one eat a mode's take turns
+	a day's trading into a figure nobody at the counter recognises.
 	"""
 	shift = get_open_shift()
 	if not shift:
@@ -601,7 +602,9 @@ def get_closing_summary():
 	data = _shift_invoices(shift["pos_profile"], shift["period_start_date"], end)
 
 	opening = {b["mode_of_payment"]: flt(b["opening_amount"]) for b in shift["balances"]}
-	taken = {p["mode_of_payment"]: flt(p["amount"]) for p in data.get("payments", [])}
+	taken = {}
+	for p in data.get("sale_payments", []):
+		taken[p["mode_of_payment"]] = flt(taken.get(p["mode_of_payment"], 0)) + flt(p["amount"])
 	# Money that left the drawer without being a sale — a till expense, or cash
 	# handed to the shop next door. Same arithmetic as the two terms above, in
 	# the opposite direction.
@@ -1004,7 +1007,19 @@ def _shift_invoices(pos_profile, start, end):
 	query = query.orderby(query.timestamp)
 	invoices = query.run(as_dict=1)
 
-	return {"invoices": invoices, "payments": get_payments(invoices), "taxes": get_taxes(invoices)}
+	# `payments` nets refunds in and must stay that way: it is what the POS
+	# Closing Entry is built from, and ERPNext reconciles that document against
+	# the ledger. `sale_payments` is the same arithmetic over sales only, for the
+	# screens that report what a till took. A refund is money leaving the drawer,
+	# not a smaller sale, and netting it into a mode's take reads as if the shop
+	# had sold that much less that day.
+	sales_only = [i for i in invoices if not i.get("is_return")]
+	return {
+		"invoices": invoices,
+		"payments": get_payments(invoices),
+		"sale_payments": get_payments(sales_only) if sales_only else [],
+		"taxes": get_taxes(invoices),
+	}
 
 
 def _build_closing_entry(opening, data, end):
@@ -1551,7 +1566,7 @@ def shift_activity(shift: str) -> dict:
 	summary = _movement_summary(movements)
 
 	taken = {}
-	for p in data.get("payments", []):
+	for p in data.get("sale_payments", []):
 		taken[p["mode_of_payment"]] = flt(taken.get(p["mode_of_payment"], 0)) + flt(p["amount"])
 
 	paid_out = _paid_out_by_mode(movements)

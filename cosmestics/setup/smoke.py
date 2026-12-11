@@ -197,7 +197,14 @@ def _returns_split(r, item):
 			balances=[{"mode_of_payment": settings.mode_cash, "opening_amount": 0}],
 		)
 
-	before = get_closing_summary()["trading"]
+	_before_summary = get_closing_summary()
+	before = _before_summary["trading"]
+	_cash_mode = frappe.get_cached_doc("Cosmestics POS Settings").mode_cash
+
+	def _cash_row(rows, key="mode_of_payment"):
+		return next((x for x in rows if x[key] == _cash_mode), None) or {}
+
+	_cash_before = _cash_row(_before_summary["rows"])
 
 	# Picked fresh rather than reusing the item passed in: by this point in the
 	# run the earlier sections have sold its stock down to nothing.
@@ -271,6 +278,28 @@ def _returns_split(r, item):
 	r.check("the shift dialog carries the same split",
 	        flt(activity["trading"]["returns_total"]) == flt(t["returns_total"]),
 	        str(activity["trading"]["returns_total"]))
+
+	# The live complaint this exists for: a 219,100 cash refund against the
+	# previous day dragged the Cash line to -180,310 on a drawer that had taken
+	# 39,950 all day. A mode's take is what it SOLD; money going back out is not
+	# a negative sale. The sale below is 800 cash and the refund is 800 cash, so
+	# a netting bug shows up here as a delta of 0.
+	_cash_after = _cash_row(summary["rows"])
+	r.check(
+		"a cash refund does not eat the cash take",
+		round(flt(_cash_after.get("taken")) - flt(_cash_before.get("taken")), 2) == 800,
+		f"{_cash_before.get('taken')} → {_cash_after.get('taken')}",
+	)
+	r.check(
+		"nor the amount the drawer is counted against",
+		round(flt(_cash_after.get("expected_amount")) - flt(_cash_before.get("expected_amount")), 2) == 800,
+		f"{_cash_before.get('expected_amount')} → {_cash_after.get('expected_amount')}",
+	)
+	r.check(
+		"and the shift dialog agrees with the closing screen",
+		flt(_cash_row(activity["modes"]).get("taken")) == flt(_cash_after.get("taken")),
+		f"{_cash_row(activity['modes']).get('taken')} vs {_cash_after.get('taken')}",
+	)
 
 
 def _quote_message(r, item):
