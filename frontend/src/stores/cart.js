@@ -123,7 +123,7 @@ export const useCartStore = defineStore('cart', () => {
 	 * put the same product on the receipt twice, which is not how anyone reads
 	 * a bill; the neighbour's share is written under the line instead.
 	 */
-	function add(item, qty = 1, { sourced = null, uom = null, negativeStockOk = false } = {}) {
+	function add(item, qty = 1, { sourced = null, uom = null, negativeStockOk = false, quoteOnly = false } = {}) {
 		// The unit being sold, and what one of it costs. `uoms[0]` is always the
 		// stock unit at factor 1, so an item nobody has configured a second unit
 		// for behaves exactly as before.
@@ -152,6 +152,11 @@ export const useCartStore = defineStore('cart', () => {
 			// already had that conversation, and re-asking on every `+` tap is
 			// the bug this flag exists to fix.
 			if (negativeStockOk) existing.negativeStockOk = true
+			// Same stickiness, for the same reason: the cashier said "price it
+			// now, find it later" once. Bumping the quantity is not a new
+			// decision, and re-opening the sheet on every `+` would make the
+			// line impossible to count up.
+			if (quoteOnly) existing.quoteOnly = true
 			lastTouched.value = existing.id
 			return existing
 		}
@@ -178,6 +183,17 @@ export const useCartStore = defineStore('cart', () => {
 			// question is answered — every `+` after that should just increment,
 			// not ask again for the same line.
 			negativeStockOk,
+			/**
+			 * On the quote but not on the shelf.
+			 *
+			 * A Quotation is a price, not a movement of goods, so there is no
+			 * reason an item the shop is out of cannot be on one — and a
+			 * customer asking "how much for all this?" rarely asks only about
+			 * what happens to be in stock. The flag is what keeps the two
+			 * apart: the line may be quoted, and must not be sold, until it has
+			 * actually been sourced or requested.
+			 */
+			quoteOnly,
 		}
 		lines.value.push(line)
 		lastTouched.value = line.id
@@ -278,6 +294,8 @@ export const useCartStore = defineStore('cart', () => {
 
 	/** Lines bought from a neighbour — drive the Purchase Receipt on checkout. */
 	const sourcedLines = computed(() => lines.value.filter((l) => l.sourced))
+	/** Lines priced for a quote that the shop cannot actually hand over yet. */
+	const quoteOnlyLines = computed(() => lines.value.filter((l) => l.quoteOnly))
 
 	/** What we owe neighbours for this sale, and what we make on top.
 	 *  Only the units actually fetched from next door are bought. */
@@ -639,6 +657,7 @@ export const useCartStore = defineStore('cart', () => {
 		taxAmount,
 		netTotal,
 		sourcedLines,
+		quoteOnlyLines,
 		sourcedCost,
 		sourcedMargin,
 	}

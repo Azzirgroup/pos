@@ -302,6 +302,164 @@ def _returns_split(r, item):
 	)
 
 
+def _item_history(r):
+	"""Who bought what, drilled three deep.
+
+	Sales reads document-first and Inventory reads count-first; neither joins a
+	product to the people who carried it out, which is the question the shop
+	floor actually asks about stock. The drill-down is the feature, so it is
+	tested as one: the same money has to survive being grouped by item, by
+	buyer, and by document.
+
+	A credit note carries negative qty and amount, so a sale that came back
+	nets itself off. That is asserted rather than assumed — if a later change
+	filters returns out instead, the item totals and the ledger stop agreeing.
+	"""
+	from frappe.utils import cint
+
+	from cosmestics.api.customers import item_history
+
+	print()
+	top = item_history(days=3650)
+	r.check("item history loads", isinstance(top["rows"], list), f"{len(top['rows'])} items")
+	r.check("it opens on items", top["level"] == "items", top["level"])
+	if not top["rows"]:
+		print("  SKIP: nothing has been sold, nothing to drill into")
+		return
+
+	first = top["rows"][0]
+	r.check("the busiest item is named, not just coded",
+	        bool(first["item_name"]), str(first["item_name"]))
+	r.check("…and sorted to the top by value",
+	        all(flt(first["value"]) >= flt(x["value"]) for x in top["rows"]),
+	        str(first["value"]))
+	r.check("the totals match the rows",
+	        abs(flt(top["totals"]["value"]) - sum(flt(x["value"]) for x in top["rows"])) < 0.01,
+	        f"{top['totals']['value']}")
+
+	# Level 2: who bought it.
+	buyers = item_history(days=3650, item=first["item_code"])
+	r.check("an item drills into its buyers", buyers["level"] == "buyers", buyers["level"])
+	r.check("…and the buyer count agrees with the item row",
+	        cint(buyers["totals"]["buyers"]) == cint(first["buyers"]),
+	        f"{buyers['totals']['buyers']} vs {first['buyers']}")
+	# The same money, grouped two different ways, has to be the same money.
+	r.check("…and the value survives the regrouping",
+	        abs(flt(buyers["totals"]["value"]) - flt(first["value"])) < 0.01,
+	        f"{buyers['totals']['value']} vs {first['value']}")
+	if not buyers["rows"]:
+		return
+
+	# Level 3: the individual sales, each openable.
+	who = buyers["rows"][0]
+	sales = item_history(days=3650, item=first["item_code"], customer=who["customer"])
+	r.check("a buyer drills into the sales themselves", sales["level"] == "sales", sales["level"])
+	r.check("…and every one of them can be opened",
+	        bool(sales["rows"]) and all(x["doc_key"] == "sales-invoice" for x in sales["rows"]),
+	        f"{len(sales['rows'])} sales")
+	r.check("…and they add up to what that buyer was credited with",
+	        abs(sum(flt(x["amount"]) for x in sales["rows"]) - flt(who["value"])) < 0.01,
+	        f"{sum(flt(x['amount']) for x in sales['rows'])} vs {who['value']}")
+
+	# Narrowing to one person must not quietly widen back out.
+	mine = item_history(days=3650, customer=who["customer"])
+	r.check("a customer's own history lists only what they bought",
+	        mine["level"] == "items" and mine["customer"] == who["customer"],
+	        f"{len(mine['rows'])} items for {who['customer_name']}")
+	r.check("…and never more than the whole shop sold",
+	        len(mine["rows"]) <= len(top["rows"]),
+	        f"{len(mine['rows'])} vs {len(top['rows'])}")
+
+	# Search is how the list is usable at all on a real catalogue.
+	hit = item_history(days=3650, search=first["item_name"][:6])
+	r.check("searching narrows the item list",
+	        any(x["item_code"] == first["item_code"] for x in hit["rows"]),
+	        f"{len(hit['rows'])} matches for {first['item_name'][:6]!r}")
+
+
+def _quote_without_stock(r, item):
+	"""A price can be given for something the shop has not got.
+
+	Cashiers asked for this: a customer points at an empty shelf and asks what
+	it would cost, and the answer has to survive them walking out. A Quotation
+	moves no stock — it is an offer, not a delivery — so there is nothing to
+	stop one, and the till now puts an out-of-stock item on the cart flagged
+	`quoteOnly` so it can be priced without becoming a sale the ledger would
+	refuse.
+
+	What is asserted here is the backend half of that promise. The item is made
+	here rather than hunted for: on a shop whose shelves happen to be full the
+	search found nothing and the whole check skipped silently, which is worse
+	than not having it. If anyone ever adds a stock check to
+	`quotations.create`, the till's new button stops working and this is what
+	says so.
+	"""
+	from cosmestics.api.quotations import create, get
+	from cosmestics.setup.install import _default_warehouse
+
+	print()
+	# Read off the real item rather than trusting the summary row the suite
+	# passes around — it carries only the fields the till needs, and `item_group`
+	# is not one of them. Getting that wrong aborted the whole run once.
+	group, uom = frappe.db.get_value("Item", item.item_code, ["item_group", "stock_uom"]) or (None, None)
+	group = group or frappe.db.get_value("Item Group", {"is_group": 0}, "name")
+	if not group:
+		print("  SKIP: no item group to create a test item in")
+		return
+
+	code = f"SMOKE-NOSTOCK-{frappe.generate_hash(length=6)}"
+	try:
+		dry = frappe.get_doc(
+			{
+				"doctype": "Item",
+				"item_code": code,
+				"item_name": "Smoke Never Stocked",
+				"item_group": group,
+				"stock_uom": uom or "Nos",
+				"is_stock_item": 1,
+			}
+		).insert()
+	except Exception as e:
+		r.check("a never-stocked test item can be created", False, f"{type(e).__name__}: {e}")
+		return
+
+	warehouse = _default_warehouse()
+	on_shelf = flt(frappe.db.get_value("Bin", {"item_code": dry.name, "warehouse": warehouse}, "actual_qty"))
+	r.check("the test item really has nothing on the shelf", on_shelf == 0, str(on_shelf))
+
+	try:
+		quoted = create(items=[{"item_code": dry.name, "qty": 4, "rate": 777, "discount_pct": 0}], valid_days=7)
+		ok, why = True, quoted["name"]
+	except Exception as e:
+		ok, why, quoted = False, f"{type(e).__name__}: {e}", None
+	r.check("an out-of-stock item can still be quoted", ok, why)
+	if not quoted:
+		return
+
+	r.check("…at the rate it was quoted at (4 × 777)", flt(quoted["grand_total"]) == 3108,
+	        str(quoted["grand_total"]))
+	after = flt(frappe.db.get_value("Bin", {"item_code": dry.name, "warehouse": warehouse}, "actual_qty"))
+	r.check("…and quoting it moved no stock", after == 0, f"0 → {after}")
+	r.check("…and it loads back as a cart line",
+	        len(get(name=quoted["name"])["items"]) == 1,
+	        str(len(get(name=quoted["name"])["items"])))
+
+	# The other half of the promise: a quote is not a sale. Selling the same
+	# item must still be refused, or the till's `quoteOnly` guard is the only
+	# thing standing between a cashier and an invoice the ledger will reject.
+	from cosmestics.api.pos import submit_sale
+
+	try:
+		submit_sale(
+			items=[{"item_code": dry.name, "qty": 1, "rate": 777, "discount_pct": 0}],
+			payment={"method": "cash", "tendered": 777, "change": 0},
+		)
+		sold, detail = True, "it went through"
+	except Exception as e:
+		sold, detail = False, type(e).__name__
+	r.check("…but selling it is still refused", not sold, detail)
+
+
 def _quote_message(r, item):
 	"""The quote a customer reads on WhatsApp.
 
@@ -861,6 +1019,7 @@ def _quotations(r, item):
 
 	_quote_message(r, item)
 	_quote_sourcing(r, item)
+	_quote_without_stock(r, item)
 
 	listed = list_quotations(days=1)
 	r.check("the new quotation is listed", any(q["name"] == quoted["name"] for q in listed["rows"]),
@@ -2798,6 +2957,36 @@ def _master_data(r):
 				abs(running - flt(led["closing"])) < 0.01,
 				f"{running} vs {led['closing']}",
 			)
+
+			# Every row names a document, and the number is the way into it. The
+			# key is resolved on the server against the document registry, so a
+			# row whose doctype has no screen here reports None and the till
+			# leaves it as plain text rather than a link that opens nothing.
+			r.check(
+				"every ledger row says whether it can be opened",
+				all("doc_key" in row for row in led["rows"]),
+				f"{len(led['rows'])} rows",
+			)
+			invoices = [x for x in led["rows"] if x["voucher_type"] == "Sales Invoice"]
+			if invoices:
+				r.check(
+					"a sales invoice row opens the sales-invoice screen",
+					all(x["doc_key"] == "sales-invoice" for x in invoices),
+					str({x["doc_key"] for x in invoices}),
+				)
+			r.check(
+				"a doctype with no screen here is not offered as a link",
+				customers._doc_key("Journal Entry") is None
+				and customers._doc_key("Sales Invoice") == "sales-invoice",
+				f"journal={customers._doc_key('Journal Entry')}",
+			)
+			r.check(
+				"…and a renamed doctype still resolves",
+				customers._doc_key("Cosmestics Delivery Trip") == "delivery-trip",
+				str(customers._doc_key("Cosmestics Delivery Trip")),
+			)
+
+		_item_history(r)
 
 	groups = master.options(key="customer", fieldname="customer_group")
 	r.check("link options resolve", isinstance(groups, list), f"{len(groups)} customer groups")

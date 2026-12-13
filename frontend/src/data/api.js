@@ -1043,6 +1043,19 @@ export const updateMaster = ({ key, name, values }) =>
 export const getCustomerLedger = ({ customer, days } = {}) =>
 	call('cosmestics.api.customers.ledger', { customer, days: days || 365 })
 
+/**
+ * Who bought what. Drills down: nothing → items, `item` → buyers, both → sales.
+ * `customer` narrows the whole thing to one person's shopping.
+ */
+export const getItemHistory = ({ days, item, customer, search, limit } = {}) =>
+	call('cosmestics.api.customers.item_history', {
+		days: days ?? 90,
+		item: item || null,
+		customer: customer || null,
+		search: search || null,
+		limit: limit || 300,
+	})
+
 /* ---------- recent sales ---------- */
 
 export const getRecentSales = ({ limit, mine, thisShift, onDate } = {}) =>

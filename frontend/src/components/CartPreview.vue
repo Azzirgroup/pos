@@ -108,6 +108,9 @@ function close() {
 									<span v-if="line.sourced" class="font-medium text-ink-green-3">
 										· {{ Number(line.sourced.buyQty ?? line.qty) }} from {{ line.sourced.supplier }}
 									</span>
+									<span v-if="line.quoteOnly" class="font-medium text-ink-gray-7">
+										· to source
+									</span>
 									<span v-if="line.discountPct" class="font-medium text-ink-amber-3">
 										· {{ line.discountPct }}% off
 									</span>

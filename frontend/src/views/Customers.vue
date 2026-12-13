@@ -6,11 +6,13 @@ import PageHeader from '@/components/PageHeader.vue'
 import StatTiles from '@/components/StatTiles.vue'
 import DataTable from '@/components/DataTable.vue'
 import CustomerLedger from '@/components/CustomerLedger.vue'
+import ItemHistory from '@/components/ItemHistory.vue'
 import ShareSheet from '@/components/ShareSheet.vue'
 import { useRowActions } from '@/composables/useRowActions'
 import { fmtMoney } from '@/utils/format'
 import LucideRefreshCw from '~icons/lucide/refresh-cw'
 import LucideSend from '~icons/lucide/send'
+import LucidePackageSearch from '~icons/lucide/package-search'
 
 const rows = ref([])
 const search = ref('')
@@ -19,6 +21,15 @@ const loading = ref(false)
 /* ---------- account ledger ---------- */
 
 const ledgerOpen = ref(false)
+/**
+ * Who bought what, for the whole shop.
+ *
+ * The list below reads customer-first — who owes us. This is the same data
+ * read item-first, which is the other half of the question and had nowhere to
+ * live: it opens on everything that has sold and drills to the people who
+ * bought each thing.
+ */
+const itemsOpen = ref(false)
 const ledgerFor = ref(null)
 
 function openLedger(customer) {
@@ -117,6 +128,12 @@ async function load() {
 				</div>
 				<Button
 					variant="subtle"
+					:icon-left="LucidePackageSearch"
+					label="Item history"
+					@click="itemsOpen = true"
+				/>
+				<Button
+					variant="subtle"
 					:icon-left="LucideSend"
 					:disabled="!rows.length"
 					label="Share list"
@@ -157,6 +174,7 @@ async function load() {
 		</DataTable>
 
 		<CustomerLedger v-model:open="ledgerOpen" :customer="ledgerFor" />
+		<ItemHistory v-model:open="itemsOpen" />
 		<ShareSheet v-model="shareOpen" :payload="sharePayload" />
 	</div>
 </template>

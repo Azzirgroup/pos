@@ -1,9 +1,12 @@
 <script setup>
 import { ref, watch } from 'vue'
-import { Dialog, FormControl, Spinner } from 'frappe-ui'
+import { Button, Dialog, FormControl, Spinner } from 'frappe-ui'
 import DataTable from '@/components/DataTable.vue'
+import DocumentModal from '@/components/DocumentModal.vue'
+import ItemHistory from '@/components/ItemHistory.vue'
 import { getCustomerLedger } from '@/data/api'
 import { fmtMoney } from '@/utils/format'
+import LucidePackageSearch from '~icons/lucide/package-search'
 
 /**
  * A customer's account, opened from wherever their name appears.
@@ -41,6 +44,29 @@ watch(
 watch(days, () => {
 	if (props.open && props.customer) load()
 })
+
+/**
+ * The document behind a ledger line, opened in place.
+ *
+ * Every row here names a real document, and until now the number was dead
+ * text — to see what a 9,840 invoice was actually for you had to leave the
+ * customer, go to Sales and find it. `doc_key` comes from the server, which
+ * knows which doctypes this app has a screen for, so only openable rows are
+ * drawn as links; see `customers._doc_key`.
+ */
+const docOpen = ref(false)
+const docKey = ref(null)
+const docName = ref(null)
+
+function openDoc(row) {
+	if (!row?.doc_key || !row?.voucher_no) return
+	docKey.value = row.doc_key
+	docName.value = row.voucher_no
+	docOpen.value = true
+}
+
+/** What this customer has actually been buying, rather than what they owe. */
+const itemsOpen = ref(false)
 
 async function load() {
 	loading.value = true
@@ -89,7 +115,14 @@ async function load() {
 						</div>
 					</div>
 					<div v-if="data.mobile_no" class="text-p-sm text-ink-gray-6">{{ data.mobile_no }}</div>
-					<div class="ml-auto w-[170px]">
+					<Button
+						class="ml-auto"
+						variant="subtle"
+						:icon-left="LucidePackageSearch"
+						label="Items bought"
+						@click="itemsOpen = true"
+					/>
+					<div class="w-[170px]">
 						<FormControl type="select" v-model="days" :options="PERIODS" />
 					</div>
 				</div>
@@ -99,9 +132,31 @@ async function load() {
 						:columns="data.columns"
 						:rows="data.rows"
 						empty-text="Nothing on this account in this period."
-					/>
+					>
+						<!-- The number is the way into the document. Rows whose
+						     doctype has no screen here stay as plain text rather
+						     than becoming links that go nowhere. -->
+						<template #cell-voucher_no="{ row, value }">
+							<button
+								v-if="row.doc_key"
+								class="text-left font-medium text-ink-blue-3 hover:text-ink-blue-4 hover:underline"
+								:title="`Open ${value}`"
+								@click="openDoc(row)"
+							>
+								{{ value }}
+							</button>
+							<span v-else class="text-ink-gray-7">{{ value || '—' }}</span>
+						</template>
+					</DataTable>
 				</div>
 			</div>
 		</template>
 	</Dialog>
+
+	<DocumentModal v-model:open="docOpen" :doc-key="docKey" :name="docName" />
+	<ItemHistory
+		v-model:open="itemsOpen"
+		:customer="customer"
+		:customer-name="data?.customer_name"
+	/>
 </template>

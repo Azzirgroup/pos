@@ -10,6 +10,7 @@ import LucideAlertTriangle from '~icons/lucide/alert-triangle'
 import LucideChevronLeft from '~icons/lucide/chevron-left'
 import LucideSearch from '~icons/lucide/search'
 import LucideX from '~icons/lucide/x'
+import LucideFileText from '~icons/lucide/file-text'
 
 const catalog = useCatalogStore()
 
@@ -27,7 +28,7 @@ const props = defineProps({
 	allowNegativeStock: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['update:modelValue', 'request-transfer', 'source', 'sell-anyway'])
+const emit = defineEmits(['update:modelValue', 'request-transfer', 'source', 'sell-anyway', 'quote-only'])
 
 // 'menu' → pick an approach; the other two are the detail forms.
 const mode = ref('menu')
@@ -223,6 +224,24 @@ function submitSellAnyway() {
 	close()
 }
 
+/**
+ * Price it now, find it later.
+ *
+ * A quotation moves no stock — it is a number given across a counter and
+ * honoured when the customer comes back — so being out of something is no
+ * reason not to quote it. Until now it was: an out-of-stock item never reached
+ * the cart, and a quote is raised from the cart, so the one question customers
+ * actually ask about things the shop does not have ("how much would it be?")
+ * had no answer that survived them walking out.
+ *
+ * The line goes in flagged, not clean. Quoting it is allowed; selling it is not
+ * until it has really been sourced or requested.
+ */
+function submitQuoteOnly() {
+	emit('quote-only', { item: props.item, qty: qty.value })
+	close()
+}
+
 function submitSource() {
 	if (!canSource.value) return
 	emit('source', {
@@ -336,12 +355,31 @@ function submitSource() {
 					</div>
 				</button>
 
+				<!-- Offered whatever the shop's stock settings are, and on a
+				     one-branch shop too: a quotation is a price, not a movement of
+				     goods, so nothing about it depends on having the item. -->
+				<button
+					class="flex items-center gap-3 rounded-xl border border-outline-gray-2 bg-surface-white p-3.5 text-left transition-colors hover:bg-surface-gray-2"
+					@click="submitQuoteOnly"
+				>
+					<div class="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-surface-gray-3">
+						<LucideFileText class="h-5 w-5 text-ink-gray-7" />
+					</div>
+					<div class="min-w-0 flex-1">
+						<div class="text-p-base font-medium text-ink-gray-9">Add to a quote</div>
+						<div class="text-p-sm text-ink-gray-5">
+							Price it now · nothing is sold until you source it
+						</div>
+					</div>
+				</button>
+
 				<p
 					v-if="!allowNegativeStock"
 					class="rounded-lg bg-surface-gray-2 px-3 py-2 text-p-xs text-ink-gray-6"
 				>
 					Selling it without stock is switched off (negative stock is not allowed), so the
-					sale would be refused. Buy it from a neighbour or request it instead.
+					sale would be refused. Buy it from a neighbour, request it, or quote it and
+					sell it once it arrives.
 				</p>
 				<button
 					v-else

@@ -29,6 +29,7 @@ declare module 'vue' {
     ImageField: typeof import('./src/components/ImageField.vue')['default']
     ItemCell: typeof import('./src/components/ItemCell.vue')['default']
     ItemGrid: typeof import('./src/components/ItemGrid.vue')['default']
+    ItemHistory: typeof import('./src/components/ItemHistory.vue')['default']
     ItemQuickSheet: typeof import('./src/components/ItemQuickSheet.vue')['default']
     LinkField: typeof import('./src/components/LinkField.vue')['default']
     MasterSheet: typeof import('./src/components/MasterSheet.vue')['default']

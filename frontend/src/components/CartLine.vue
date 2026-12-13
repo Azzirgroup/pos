@@ -114,6 +114,15 @@ watch(
 				>
 					{{ sourcedNote }}
 				</span>
+				<!-- Priced but not owned. The line can go on a quote and cannot go
+				     through the till, and the cashier has to be able to see which
+				     of the two this is without opening anything. -->
+				<span
+					v-if="line.quoteOnly"
+					class="rounded bg-surface-gray-3 px-1 font-medium text-ink-gray-7"
+				>
+					to source
+				</span>
 			</div>
 		</div>
 

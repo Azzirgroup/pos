@@ -754,6 +754,12 @@ function promptIfShort(item, wantQty) {
 	if (lines.value.some((l) => l.item_code === item.item_code && l.negativeStockOk)) {
 		return false
 	}
+	// Same for a line the cashier has deliberately put on a quote without
+	// having the stock: the decision is made, and asking again every time the
+	// quantity changes would make the line impossible to count up.
+	if (lines.value.some((l) => l.item_code === item.item_code && l.quoteOnly)) {
+		return false
+	}
 
 	const stock = Number(item.stock) || 0
 	// Only the units coming from next door: the rest of a part-sourced line is
@@ -852,14 +858,45 @@ function sellAnyway({ item }) {
 		cart.setQty(line.id, line.sourced ? line.qty + shelfQty : shelfQty)
 		// Marks the line so future `+` taps skip the sheet — see `promptIfShort`.
 		line.negativeStockOk = true
+		// The cashier has said it is physically there, so it is sellable: the
+		// pay guard has nothing left to hold.
+		line.quoteOnly = false
 	} else {
 		cart.add(item, shelfQty, { negativeStockOk: true })
 	}
 	notify(`${item.item_name} added — stock will go negative`, 'warn')
 }
 
+/**
+ * Put an item the shop has not got onto the cart so it can be quoted.
+ *
+ * The line is marked `quoteOnly`, which is what keeps this from becoming a
+ * sale the server would refuse: `openPay` sends the cashier back to the sheet
+ * to actually source it, while `saveQuotation` is happy to price it. That split
+ * is the whole point — the customer gets a number today, and the goods are
+ * found before anybody takes their money.
+ */
+function addForQuote({ item, qty }) {
+	const want = Math.max(1, Number(qty) || 1)
+	const line = lines.value.find((l) => l.item_code === item.item_code)
+	if (line) {
+		cart.setQty(line.id, want)
+		line.quoteOnly = true
+	} else {
+		cart.add(item, want, { quoteOnly: true })
+	}
+	notify(`${item.item_name} added to quote — not in stock, source it before selling`, 'ok')
+}
+
 function sourceFromNeighbour({ item, qty, buyQty, supplier, buyRate, paidNow }) {
 	const buying = Math.max(Number(buyQty) || qty, qty)
+	// Quoted-but-unsourced no longer describes this line: the goods are coming
+	// from next door on this receipt, so it is sellable and the pay guard must
+	// stop holding it. Cleared before the add so a merge into an existing line
+	// cannot carry the old flag forward.
+	for (const l of lines.value) {
+		if (l.item_code === item.item_code) l.quoteOnly = false
+	}
 	cart.add(item, qty, { sourced: { supplier, buyRate, paidNow: !!paidNow, buyQty: buying } })
 
 	const kept = buying - qty
@@ -1064,6 +1101,23 @@ function openPay() {
 	if (blockedByShift.value) {
 		notify('Open a shift before selling — count the drawer first', 'warn')
 		openShiftSheet()
+		return
+	}
+	// A quoted line is a price, not goods on a shelf. Letting it through here
+	// would walk the cashier through the whole payment sheet to be refused by
+	// the server on negative stock, with the customer already paying — so the
+	// sheet that put it on the quote is reopened instead, on the line that is
+	// holding the sale up.
+	const unsourced = cart.quoteOnlyLines[0]
+	if (unsourced) {
+		const item = catalog.byCode.get(unsourced.item_code)
+		notify(`${unsourced.item_name} is not in stock — source it or request it first`, 'warn')
+		if (item) {
+			stockItem.value = item
+			stockShortfall.value = Math.max(1, Math.ceil(unsourced.qty))
+			stockWantQty.value = Math.max(1, Math.ceil(unsourced.qty))
+			stockSheet.value = true
+		}
 		return
 	}
 	cartSheet.value = false
@@ -1273,6 +1327,16 @@ function loadQuotation(quote) {
 	const shelf = {}
 	const toBuy = []
 	const restocked = []
+	/**
+	 * Quoted lines the shelf still cannot cover.
+	 *
+	 * Out-of-stock items can now be put on a quote (`addForQuote`), so a quote
+	 * loaded back days later can hold a line the shop has never had. This path
+	 * calls `cart.add` directly and so never goes through `promptIfShort` —
+	 * without flagging them here, the cashier would be let all the way to Pay
+	 * and refused by the server on negative stock, with the customer waiting.
+	 */
+	const shortOnShelf = []
 	for (const line of quote.items) {
 		const item = catalog.byCode.get(line.item_code) || {
 			item_code: line.item_code,
@@ -1284,8 +1348,16 @@ function loadQuotation(quote) {
 		if (shelf[line.item_code] === undefined) {
 			shelf[line.item_code] = Math.max(Number(item.stock) || 0, 0)
 		}
+		// Read before `quoteSourcing`, which decrements it.
+		const available = shelf[line.item_code]
 		const sourced = quoteSourcing(line, item, shelf, toBuy, restocked)
 		const added = cart.add({ ...item, price: line.rate }, line.qty, sourced ? { sourced } : {})
+		// Nothing is being fetched for it and the shelf is short: it is a price,
+		// not goods. The pay guard picks it up from here.
+		if (added && !sourced && available < line.qty) {
+			added.quoteOnly = true
+			shortOnShelf.push(item.item_name)
+		}
 		// The quoted rate wins over today's price list — that is the promise the
 		// quote made, and re-pricing here would make it a suggestion.
 		if (added) cart.setRate(added.id, line.rate)
@@ -1308,11 +1380,15 @@ function loadQuotation(quote) {
 	// act on. The neighbour's price is the one number on a quote that is not a
 	// promise, so it is flagged for a second look rather than assumed.
 	const suppliers = [...new Set(toBuy.map((l) => l.supplier))]
-	const fetchNote = toBuy.length
-		? ` · fetching ${toBuy.reduce((n, l) => n + l.qty, 0)} from ${suppliers.join(', ')} — check the price still stands`
-		: restocked.length
-			? ` · ${restocked.length} line${restocked.length === 1 ? '' : 's'} back in stock, no longer buying from next door`
-			: ''
+	const shortNote = shortOnShelf.length
+		? ` · ${shortOnShelf.length} line${shortOnShelf.length === 1 ? '' : 's'} still not in stock — source before taking payment`
+		: ''
+	const fetchNote =
+		(toBuy.length
+			? ` · fetching ${toBuy.reduce((n, l) => n + l.qty, 0)} from ${suppliers.join(', ')} — check the price still stands`
+			: restocked.length
+				? ` · ${restocked.length} line${restocked.length === 1 ? '' : 's'} back in stock, no longer buying from next door`
+				: '') + shortNote
 
 	// Said out loud rather than dropped: a quote whose lines quietly vanish is
 	// worse than one that names the line it cannot honour.
@@ -1328,7 +1404,10 @@ function loadQuotation(quote) {
 		// out loud, because the cart has quietly gone back to walk-in.
 		notify(`${quote.name} loaded — ${quote.customer} is not a customer yet, so pick one`, 'warn')
 	} else {
-		notify(`${quote.name} loaded at quoted prices${fetchNote}`, toBuy.length ? 'warn' : 'ok')
+		notify(
+			`${quote.name} loaded at quoted prices${fetchNote}`,
+			toBuy.length || shortOnShelf.length ? 'warn' : 'ok',
+		)
 	}
 }
 
@@ -2253,6 +2332,7 @@ useShortcuts({
 			@source="sourceFromNeighbour"
 			@request-transfer="requestTransfer"
 			@sell-anyway="sellAnyway"
+			@quote-only="addForQuote"
 		/>
 
 		<!-- Toast. Sits above the mobile pay bar so it never covers the primary action. -->
