@@ -19,6 +19,7 @@
   "material_request_print_format",
   "column_break_wa",
   "whatsapp_sender",
+  "whatsapp_provider",
   "notify_sales_return",
   "notify_sale_changes",
   "notify_shift_close",
@@ -102,14 +103,14 @@
    "description": "Customer sends to a phone number. Leave blank to book it against the generic M-Pesa mode above.",
    "fieldname": "mode_mpesa_send",
    "fieldtype": "Link",
-   "label": "M-Pesa \u00b7 Send Money",
+   "label": "M-Pesa · Send Money",
    "options": "Mode of Payment"
   },
   {
    "description": "Customer pays a business paybill and account number. Leave blank to fall back to M-Pesa.",
    "fieldname": "mode_mpesa_paybill",
    "fieldtype": "Link",
-   "label": "M-Pesa \u00b7 Paybill",
+   "label": "M-Pesa · Paybill",
    "options": "Mode of Payment"
   },
   {
@@ -120,7 +121,7 @@
    "description": "Cash taken over the agent counter against an M-Pesa withdrawal. Leave blank to fall back to M-Pesa.",
    "fieldname": "mode_mpesa_withdraw",
    "fieldtype": "Link",
-   "label": "M-Pesa \u00b7 Withdraw",
+   "label": "M-Pesa · Withdraw",
    "options": "Mode of Payment"
   },
   {
@@ -174,6 +175,14 @@
    "label": "Sender"
   },
   {
+   "fieldname": "whatsapp_provider",
+   "fieldtype": "Select",
+   "label": "WhatsApp Provider",
+   "options": "Automatic\nAutomatic (Azzir first)\nWhatsApp Integration only\nAzzir WhatsApp only",
+   "default": "Automatic",
+   "description": "Which app carries WhatsApp messages. Automatic tries WhatsApp Integration first and falls back to Azzir WhatsApp when it will not take the message, so a bridge that is down no longer stops the till's notices. An \"only\" setting pins the shop to one app and does not fall back."
+  },
+  {
    "default": "1",
    "description": "Tell the customer on WhatsApp when a sale of theirs is reversed, so a refund is never a surprise on their statement.",
    "fieldname": "notify_sales_return",
@@ -182,21 +191,21 @@
   },
   {
    "default": "1",
-   "description": "Tell the owner on WhatsApp when a sale is voided or a quotation is closed or deleted \u2014 the two things that undo work after the customer has gone.",
+   "description": "Tell the owner on WhatsApp when a sale is voided or a quotation is closed or deleted — the two things that undo work after the customer has gone.",
    "fieldname": "notify_sale_changes",
    "fieldtype": "Check",
    "label": "Notify Owner of Voids and Closed Quotes"
   },
   {
    "default": "1",
-   "description": "Send the manager a summary of every shift as it closes \u2014 what was taken, what was counted and whether the drawer balanced. Goes to Manager WhatsApp.",
+   "description": "Send the manager a summary of every shift as it closes — what was taken, what was counted and whether the drawer balanced. Goes to Manager WhatsApp.",
    "fieldname": "notify_shift_close",
    "fieldtype": "Check",
    "label": "Notify on Shift Close"
   },
   {
    "depends_on": "notify_material_request",
-   "description": "The message posted with the PDF. Jinja, rendered against the request as <b>doc</b> \u2014 {{ doc.name }}, {{ operator }}, {{ customer }}, {{ items }}, {{ link }}. Leave blank for the built-in wording.",
+   "description": "The message posted with the PDF. Jinja, rendered against the request as <b>doc</b> — {{ doc.name }}, {{ operator }}, {{ customer }}, {{ items }}, {{ link }}. Leave blank for the built-in wording.",
    "fieldname": "material_request_template",
    "fieldtype": "Code",
    "label": "Material Request Message Template",
@@ -235,7 +244,7 @@
   },
   {
    "depends_on": "notify_delivery_dispatch",
-   "description": "Dispatch message. Jinja, rendered against the delivery as <b>doc</b> \u2014 {{ doc.name }}, {{ customer }}, {{ rider }}, {{ rider_phone }}, {{ address }}. Leave blank for the built-in wording.",
+   "description": "Dispatch message. Jinja, rendered against the delivery as <b>doc</b> — {{ doc.name }}, {{ customer }}, {{ rider }}, {{ rider_phone }}, {{ address }}. Leave blank for the built-in wording.",
    "fieldname": "delivery_template",
    "fieldtype": "Code",
    "label": "Dispatch Message Template",
@@ -289,14 +298,14 @@
   },
   {
    "default": "0",
-   "description": "Refuse to complete a sale unless the cashier has an open shift. Leave off in a shop that does not run shifts \u2014 a till that cannot sell is worse than one that reconciles nowhere.",
+   "description": "Refuse to complete a sale unless the cashier has an open shift. Leave off in a shop that does not run shifts — a till that cannot sell is worse than one that reconciles nowhere.",
    "fieldname": "require_shift_to_sell",
    "fieldtype": "Check",
    "label": "Require an Open Shift to Sell"
   },
   {
    "default": "1",
-   "description": "Refuse a second shift on the same till on the same day, so one day's takings reconcile against one closing entry. Turn this off if a till genuinely needs a mid-day handover \u2014 or if a shift is closed by mistake and the counter has to reopen before tomorrow.",
+   "description": "Refuse a second shift on the same till on the same day, so one day's takings reconcile against one closing entry. Turn this off if a till genuinely needs a mid-day handover — or if a shift is closed by mistake and the counter has to reopen before tomorrow.",
    "fieldname": "one_shift_per_day",
    "fieldtype": "Check",
    "label": "One Shift Per Till Per Day"
@@ -456,7 +465,7 @@
    "fieldname": "shop_google_client_id",
    "fieldtype": "Data",
    "label": "Google Client ID (Sign in with Google)",
-   "description": "From Google Cloud Console \u2192 APIs & Services \u2192 Credentials \u2192 OAuth client ID (Web application). Add this site's address under Authorised JavaScript origins. Leave blank to hide the Google button."
+   "description": "From Google Cloud Console → APIs & Services → Credentials → OAuth client ID (Web application). Add this site's address under Authorised JavaScript origins. Leave blank to hide the Google button."
   },
   {
    "fieldname": "mpesa_section",

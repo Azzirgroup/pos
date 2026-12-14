@@ -80,9 +80,30 @@ def setup_prerequisites():
 	ensure_notification_defaults()
 	ensure_sale_notice_payment_line()
 	ensure_app_icon()
+	ensure_whatsapp_provider_default()
 	# Must run after the field exists, and after `group` is known so a site
 	# upgrading from the group-only scheme keeps its existing neighbours.
 	backfill_neighbour_shop_flag(group)
+
+
+def ensure_whatsapp_provider_default():
+	"""Name the provider in the settings rather than leaving the box blank.
+
+	A field added to an existing DocType does not get its default written into
+	rows that already exist, so a shop that has been running since before the
+	backup provider arrived opens POS Settings to an empty dropdown and cannot
+	tell which app is carrying its messages. `whatsapp_providers.setting()`
+	already reads a blank as Automatic, so this changes nothing about where
+	messages go — it only makes the screen say so.
+	"""
+	# A Single has no table of its own, so `has_column` raises for it; the
+	# field list is the only thing to ask.
+	if not frappe.get_meta("Cosmestics POS Settings").has_field("whatsapp_provider"):
+		return
+	if not frappe.db.get_value("Cosmestics POS Settings", None, "whatsapp_provider"):
+		frappe.db.set_value(
+			"Cosmestics POS Settings", None, "whatsapp_provider", "Automatic"
+		)
 
 
 def ensure_roles():

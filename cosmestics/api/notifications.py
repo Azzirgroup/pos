@@ -1,9 +1,20 @@
 """WhatsApp notifications for the POS.
 
-Sends through the site's `whatsapp_integration` app, which talks to a waclient
-bridge rather than Meta's Cloud API. That distinction matters: the Cloud API
-cannot post to groups at all, whereas the bridge accepts a group JID and routes
-to it verbatim — so a JID is passed in the same argument as a phone number.
+**Which app carries a message is no longer this module's business.** It is
+`cosmestics.api.whatsapp_providers`, which holds the setting, the order to try
+and the failover between `whatsapp_integration` and `azzir_whatsapp`. Read that
+module first: the two providers do not mean the same thing by "sent", and this
+one records the difference rather than papering over it.
+
+What stays here is the shop's half — what to say, who to say it to, and writing
+down what happened.
+
+The original provider, `whatsapp_integration`, talks to a waclient bridge
+rather than Meta's Cloud API. That distinction matters: the Cloud API cannot
+post to groups at all, whereas the bridge accepts a group JID and routes to it
+verbatim — so a JID is passed in the same argument as a phone number. The
+backup provider takes a JID in that same argument too, so group sends work
+either way round.
 
 Everything goes through that app's **high-level API**
 (`whatsapp_integration.api.whatsapp.whatsapp`) rather than the low-level
@@ -33,6 +44,8 @@ import frappe
 import requests
 from frappe import _
 from frappe.utils import flt, get_url_to_form
+
+from cosmestics.api import whatsapp_providers as providers
 
 # The bridge's own host. Pinging it is what wakes the process; the send that
 # follows then lands on a warm one.
@@ -190,8 +203,14 @@ def _record(to: str, body: str, media_url=None, filename=None, sender=None):
 		return None
 
 
-def _settle(name: str | None, sent: bool, error=None):
-	"""Mark an outbox row with what happened. Never raises, same reason."""
+def _settle(name: str | None, sent: bool, error=None, provider: str | None = None):
+	"""Mark an outbox row with what happened. Never raises, same reason.
+
+	`sent_via` is not decoration. The two providers mean different things by
+	success — the bridge answers once it has taken the message, the queue
+	answers once it has written it down — so a row that does not say which one
+	carried it cannot be read honestly afterwards. See `whatsapp_providers`.
+	"""
 	if not name:
 		return sent
 	try:
@@ -200,6 +219,7 @@ def _settle(name: str | None, sent: bool, error=None):
 			"attempts": (frappe.db.get_value("Cosmestics Outbound Message", name, "attempts") or 0) + 1,
 			"last_error": None if sent else str(error or "no reply from the bridge")[:500],
 			"sent_at": frappe.utils.now() if sent else None,
+			"sent_via": providers.label(provider) if provider else None,
 		}
 		frappe.db.set_value("Cosmestics Outbound Message", name, values, update_modified=False)
 	except Exception:
@@ -207,29 +227,15 @@ def _settle(name: str | None, sent: bool, error=None):
 	return sent
 
 
-def _send_once(to: str, message: str, sender: str | None):
-	"""One attempt, through the highest-level API this install has."""
-	try:
-		from whatsapp_integration.api.whatsapp.whatsapp import send_quick_message_via_whatsapp
-
-		return _quiet(
-			send_quick_message_via_whatsapp,
-			phone_number=to,
-			message=message,
-			sender=sender,
-		)
-	except ImportError:
-		# Older whatsapp_integration: only the transport exists.
-		from whatsapp_integration.service.rest import send_whatsapp_message
-
-		return _quiet(send_whatsapp_message, to_number=to, message=message, sender=sender)
-
-
 def send_text(to: str, message: str, sender: str | None = None) -> bool:
 	"""Send one message. `to` is a phone number or a group JID.
 
 	Returns True on success and never raises — callers are stock and sales
 	documents that must not fail because a notification did.
+
+	Which app actually carries it, and what happens when that one is down, is
+	`whatsapp_providers.deliver`'s business. This function's job is the shop's:
+	record the attempt, settle the row, and get out of the way.
 	"""
 	if not to or not message:
 		return False
@@ -242,42 +248,66 @@ def send_text(to: str, message: str, sender: str | None = None) -> bool:
 	if is_group(to):
 		return _send_to_group(to, message)
 
-	if not _integration_available():
-		frappe.log_error(
-			"whatsapp_integration is not installed; POS notification skipped",
-			"Cosmetics POS",
-		)
-		return False
-
-	warm_up()
-
 	logged = _record(to, message, sender=sender)
 
-	last_error = None
-	for attempt in range(SEND_ATTEMPTS):
-		try:
-			result = _send_once(to, message, sender)
-			if _succeeded(result):
-				return _settle(logged, True)
-			last_error = result
-		except Exception as e:
-			last_error = e
+	ok, provider, detail = providers.deliver("text", to=to, message=message, sender=sender)
+	if ok:
+		return _settle(logged, True, provider=provider)
 
-		if attempt < len(BACKOFF_SECONDS):
-			# A sleeping bridge often accepts the second attempt, so retrying is
-			# worth more here than failing fast.
-			time.sleep(BACKOFF_SECONDS[attempt])
-			warm_up()
+	if not providers.order():
+		frappe.log_error(
+			"No WhatsApp provider is installed and configured; POS notification skipped",
+			"Cosmetics POS",
+		)
+		return _settle(logged, False, "no WhatsApp provider is installed and configured")
 
-	frappe.log_error(
-		f"WhatsApp send to {to} failed after {SEND_ATTEMPTS} attempts: {last_error}",
-		"Cosmetics POS",
+	frappe.log_error(f"WhatsApp send to {to} failed: {detail}", "Cosmetics POS")
+	reason = (_reason_from(detail) if isinstance(detail, dict) else detail) or _(
+		"no reply from the bridge"
 	)
-	reason = (
-		_reason_from(last_error) if isinstance(last_error, dict) else last_error
-	) or _("no reply from the bridge")
 	_remember_failure(reason)
 	return _settle(logged, False, reason)
+
+
+def _send_document_elsewhere(doctype: str, name: str, to: str, message: str | None) -> bool:
+	"""Carry a document through a provider the integration is not.
+
+	The integration owns a document endpoint; the other providers do not, so
+	the document has to become a file first. `publish_pdf` is the same road the
+	group path already takes for exactly this reason.
+
+	Deliberately skips the integration rather than going through
+	`providers.deliver`: every caller of this has just watched the integration
+	refuse, and asking it again would put its timeout between the shop and the
+	fallback. Returns False quietly when there is no other provider — then the
+	caller's text fallback is the last word, as it was before.
+	"""
+	others = [p for p in providers.order() if p != providers.INTEGRATION]
+	if not others:
+		return False
+
+	try:
+		url = publish_pdf(doctype, name)
+	except Exception as e:
+		frappe.log_error(f"Could not publish {doctype} {name} as a PDF: {e}", "Cosmetics POS")
+		return False
+	if not url:
+		return False
+
+	body = message or f"{doctype} {name}"
+	for provider in others:
+		try:
+			ok, _detail = providers.send_media(provider, to, body, url, f"{name}.pdf")
+		except Exception:
+			ok = False
+		if ok:
+			_remember_warning(
+				_("the usual WhatsApp route refused it, so it went through {0}").format(
+					providers.label(provider)
+				)
+			)
+			return True
+	return False
 
 
 def send_document(doctype: str, name: str, to: str, message: str | None = None, sender: str | None = None) -> bool:
@@ -320,6 +350,10 @@ def send_document(doctype: str, name: str, to: str, message: str | None = None, 
 		)
 		if _succeeded(result):
 			return True
+		# The bridge answered and refused. Another provider may still carry it
+		# with the PDF intact, which is worth trying before dropping to text.
+		if _send_document_elsewhere(doctype, name, to, message):
+			return True
 		_remember_failure(_reason_from(result) or _("the WhatsApp bridge refused it"))
 		return False
 	except Exception as e:
@@ -336,6 +370,11 @@ def send_document(doctype: str, name: str, to: str, message: str | None = None, 
 		# new wording from Chrome silently turns the fallback off. If the bridge
 		# itself is what is broken, this attempt fails too and costs nothing but
 		# the original error being reported, which is what would have happened.
+		# Same two-step as above: the whole document through another provider
+		# first, and only then the bare text.
+		if _send_document_elsewhere(doctype, name, to, message):
+			return True
+
 		if message and send_text(to, message, sender):
 			_remember_warning(
 				_("the PDF could not be produced ({0}), so the details went as text").format(
@@ -554,7 +593,15 @@ def is_group(to: str) -> bool:
 
 
 def _send_to_group(jid: str, message: str) -> bool:
-	"""Post to a WhatsApp group, going around the integration's transport.
+	"""Post to a WhatsApp group, through whichever provider will take it."""
+	ok, provider, detail = providers.deliver("group", jid=jid, message=message)
+	if not ok:
+		frappe.log_error(f"WhatsApp group send to {jid} failed: {detail}", "Cosmetics POS")
+	return ok
+
+
+def _post_to_group(jid: str, message: str):
+	"""One group post through waclient, going around the integration's transport.
 
 	**Why this exists.** `whatsapp_integration.service.rest.send_whatsapp_message`
 	builds its payload as `{"number": to_number, ...}`. waclient treats `number`
@@ -568,17 +615,13 @@ def _send_to_group(jid: str, message: str) -> bool:
 	and nothing arrives. Nothing in the chain is missing — one field is wrong,
 	in an app this one does not own.
 
-	So group sends are posted here, with `chat_id`. Phone numbers still go
-	through the integration, which handles normalisation and sender selection
-	properly and is the better path for the case it actually supports.
+	Returns (ok, detail). Retries and failover belong to
+	`whatsapp_providers.deliver`, which calls this; doing them here as well
+	would multiply one send into nine.
 	"""
 	creds = _credentials()
 	if not creds:
-		frappe.log_error(
-			"WhatsApp credentials are not configured; group message skipped",
-			"Cosmetics POS",
-		)
-		return False
+		return False, "WhatsApp credentials are not configured"
 
 	payload = {
 		# The field that makes this a group send rather than a phone number.
@@ -588,35 +631,20 @@ def _send_to_group(jid: str, message: str) -> bool:
 		"instance_id": creds.get("instance_id"),
 		"access_token": creds.get("access_token"),
 	}
-
-	last_error = None
-	for attempt in range(SEND_ATTEMPTS):
-		try:
-			response = requests.post(SEND_URL, json=payload, timeout=30)
-			response.raise_for_status()
-			body = response.json()
-			if _succeeded(body):
-				return True
-			last_error = body
-		except Exception as e:
-			last_error = e
-
-		if attempt < len(BACKOFF_SECONDS):
-			time.sleep(BACKOFF_SECONDS[attempt])
-			warm_up()
-
-	frappe.log_error(
-		f"WhatsApp group send to {jid} failed after {SEND_ATTEMPTS} attempts: {last_error}",
-		"Cosmetics POS",
-	)
-	return False
+	try:
+		response = requests.post(SEND_URL, json=payload, timeout=30)
+		response.raise_for_status()
+		body = response.json()
+		return _succeeded(body), body
+	except Exception as e:
+		return False, e
 
 
-def _send_media_to_group(jid: str, message: str, media_url: str, filename: str) -> bool:
-	"""A file to a group, with `chat_id` — same reason as `_send_to_group`."""
+def _post_media_to_group(jid: str, message: str, media_url: str, filename: str):
+	"""A file to a group, with `chat_id` — same reason as `_post_to_group`."""
 	creds = _credentials()
 	if not creds:
-		return False
+		return False, "WhatsApp credentials are not configured"
 
 	payload = {
 		"chat_id": jid,
@@ -630,10 +658,10 @@ def _send_media_to_group(jid: str, message: str, media_url: str, filename: str) 
 	try:
 		response = requests.post(SEND_URL, json=payload, timeout=45)
 		response.raise_for_status()
-		return _succeeded(response.json())
+		body = response.json()
+		return _succeeded(body), body
 	except Exception as e:
-		frappe.log_error(f"WhatsApp group file send to {jid} failed: {e}", "Cosmetics POS")
-		return False
+		return False, e
 
 
 def _stem(filename: str | None) -> str | None:
@@ -644,25 +672,41 @@ def _stem(filename: str | None) -> str | None:
 
 
 def send_file(to: str, message: str, media_url: str, filename: str) -> bool:
-	"""Send an attachment, to a group or a number.
+	"""Send an attachment, to a group or a number, through whichever provider takes it.
 
-	Groups go direct; numbers keep using the integration, which normalises the
-	phone number and picks the sender account.
+	A provider that cannot carry files at all is not a dead end: the text still
+	goes. A customer who gets the message without the PDF has been told
+	something; one who gets nothing has not.
 	"""
 	if not to or not media_url:
 		return False
 
 	logged = _record(to, message, media_url=media_url, filename=filename)
 
-	if is_group(to):
-		return _settle(logged, _send_media_to_group(to, message, media_url, filename))
+	ok, provider, detail = providers.deliver(
+		"media", to=to, message=message, media_url=media_url, filename=filename
+	)
+	if ok:
+		return _settle(logged, True, provider=provider)
 
+	if not providers.order():
+		_settle(logged, False, "no media transport — sent as text instead")
+		return send_text(to, message)
+
+	frappe.log_error(f"WhatsApp file send to {to} failed: {detail}", "Cosmetics POS")
+	# The bridge's own words, not "no reply from the bridge": "Subscription
+	# expired" is the difference between a shop that knows what to do and one
+	# that opens a support ticket.
+	reason = _reason_from(detail) if isinstance(detail, dict) else detail
+	return _settle(logged, False, reason)
+
+
+def _send_media_via_integration(to: str, message: str, media_url: str, filename: str):
+	"""One file send through the integration's transport. Returns (ok, detail)."""
 	try:
 		from whatsapp_integration.service.rest import send_whatsapp_media
 	except ImportError:
-		# The text still goes; the row belongs to that attempt now.
-		_settle(logged, False, "no media transport — sent as text instead")
-		return send_text(to, message)
+		return False, "this whatsapp_integration has no media transport"
 
 	try:
 		result = _quiet(
@@ -673,22 +717,17 @@ def send_file(to: str, message: str, media_url: str, filename: str) -> bool:
 				"media_url": media_url,
 				# Without the extension: `send_whatsapp_media` adds `.pdf`
 				# itself, so a name that already carried one reached the
-				# customer as "statement-....pdf.pdf". The group path below
-				# takes the name verbatim and still wants it, so the two are
-				# normalised here rather than at each call site.
+				# customer as "statement-....pdf.pdf". The group path takes the
+				# name verbatim and still wants it, so the two are normalised
+				# here rather than at each call site.
 				"file_name": _stem(filename),
 				"country_name": None,
 				"sender": None,
 			},
 		)
-		sent = _succeeded(result)
-		# The bridge's own words, not "no reply from the bridge": "Subscription
-		# expired" is the difference between a shop that knows what to do and
-		# one that opens a support ticket.
-		return _settle(logged, sent, None if sent else _reason_from(result))
+		return _succeeded(result), result
 	except Exception as e:
-		frappe.log_error(f"WhatsApp file send to {to} failed: {e}", "Cosmetics POS")
-		return _settle(logged, False, e)
+		return False, e
 
 
 def publish_pdf(doctype: str, name: str, print_format: str | None = None) -> str | None:
@@ -1795,17 +1834,53 @@ def queue_payment_change_notice(old: str, new: str, was: str, became: str, chang
 		frappe.log_error(f"Could not schedule the payment change notice for {new}: {e}", "Cosmetics POS")
 
 
+def _group_text_with_sender(jid: str, message: str, sender: str | None) -> bool:
+	"""A group post that keeps the integration's choice of sending account.
+
+	`whatsapp_integration.service.groups.send_group_text` picks which waclient
+	account posts, which `_post_to_group` cannot do — so it stays the first
+	attempt here rather than being folded into the switch and losing that.
+
+	When it fails, the remaining providers are tried without a sender, because
+	none of them has the concept. A notice posted from the wrong account is
+	still a notice; a notice not posted is the failure this whole module exists
+	to stop.
+	"""
+	chain = providers.order()
+
+	if providers.INTEGRATION in chain:
+		try:
+			from whatsapp_integration.service.groups import send_group_text
+
+			if send_group_text(jid, message, sender):
+				return True
+		except Exception:
+			# Including ImportError: an install without the groups module is
+			# just a provider that cannot do this, same as one that refused.
+			pass
+
+	for provider in chain:
+		if provider == providers.INTEGRATION:
+			continue
+		try:
+			ok, _detail = providers.send_group(provider, jid, message)
+		except Exception:
+			ok = False
+		if ok:
+			return True
+	return False
+
+
 def _enqueued_payment_change_notice(old: str, new: str, was: str, became: str, changed_by: str) -> int:
 	message = format_payment_change(old, new, was, became, changed_by)
 	sent = 0
 	with outbound("Payment changed", new, ("Sales Invoice", new)):
 		for jid, sender in _sale_group_targets():
-			try:
-				from whatsapp_integration.service.groups import send_group_text
-
-				ok = send_group_text(jid, message, sender)
-			except ImportError:
-				ok = _send_to_group(jid, message) if is_group(jid) else send_text(jid, message, sender)
+			ok = (
+				_group_text_with_sender(jid, message, sender)
+				if is_group(jid)
+				else send_text(jid, message, sender)
+			)
 			sent += 1 if ok else 0
 	return sent
 
@@ -1837,12 +1912,7 @@ def _announce_to_owner(message: str) -> int:
 	sent = 0
 	for to, sender in _owner_targets():
 		if is_group(to):
-			try:
-				from whatsapp_integration.service.groups import send_group_text
-
-				ok = send_group_text(to, message, sender)
-			except ImportError:
-				ok = _send_to_group(to, message)
+			ok = _group_text_with_sender(to, message, sender)
 		else:
 			ok = send_text(to, message, sender)
 		sent += 1 if ok else 0

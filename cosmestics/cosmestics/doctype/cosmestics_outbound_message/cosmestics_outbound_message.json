@@ -20,6 +20,7 @@
   "delivery_section",
   "attempts",
   "sent_at",
+  "sent_via",
   "column_break_delivery",
   "last_error",
   "reference_doctype",
@@ -52,7 +53,10 @@
    "label": "About",
    "read_only": 1
   },
-  {"fieldname": "column_break_head", "fieldtype": "Column Break"},
+  {
+   "fieldname": "column_break_head",
+   "fieldtype": "Column Break"
+  },
   {
    "fieldname": "to_number",
    "fieldtype": "Data",
@@ -60,19 +64,89 @@
    "label": "To",
    "read_only": 1
   },
-  {"fieldname": "is_group", "fieldtype": "Check", "label": "To A Group", "read_only": 1},
-  {"fieldname": "sender", "fieldtype": "Data", "label": "Sent From", "read_only": 1},
-  {"fieldname": "message_section", "fieldtype": "Section Break", "label": "Message"},
-  {"fieldname": "body", "fieldtype": "Text", "label": "Body", "read_only": 1},
-  {"fieldname": "media_url", "fieldtype": "Data", "label": "Attachment", "read_only": 1},
-  {"fieldname": "filename", "fieldtype": "Data", "label": "File Name", "read_only": 1},
-  {"fieldname": "delivery_section", "fieldtype": "Section Break", "label": "Delivery"},
-  {"fieldname": "attempts", "fieldtype": "Int", "label": "Attempts", "read_only": 1},
-  {"fieldname": "sent_at", "fieldtype": "Datetime", "label": "Sent At", "read_only": 1},
-  {"fieldname": "column_break_delivery", "fieldtype": "Column Break"},
-  {"fieldname": "last_error", "fieldtype": "Small Text", "label": "Last Error", "read_only": 1},
-  {"fieldname": "reference_doctype", "fieldtype": "Link", "label": "About Document", "options": "DocType", "read_only": 1},
-  {"fieldname": "reference_name", "fieldtype": "Dynamic Link", "label": "Document", "options": "reference_doctype", "read_only": 1}
+  {
+   "fieldname": "is_group",
+   "fieldtype": "Check",
+   "label": "To A Group",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sender",
+   "fieldtype": "Data",
+   "label": "Sent From",
+   "read_only": 1
+  },
+  {
+   "fieldname": "message_section",
+   "fieldtype": "Section Break",
+   "label": "Message"
+  },
+  {
+   "fieldname": "body",
+   "fieldtype": "Text",
+   "label": "Body",
+   "read_only": 1
+  },
+  {
+   "fieldname": "media_url",
+   "fieldtype": "Data",
+   "label": "Attachment",
+   "read_only": 1
+  },
+  {
+   "fieldname": "filename",
+   "fieldtype": "Data",
+   "label": "File Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "delivery_section",
+   "fieldtype": "Section Break",
+   "label": "Delivery"
+  },
+  {
+   "fieldname": "attempts",
+   "fieldtype": "Int",
+   "label": "Attempts",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sent_at",
+   "fieldtype": "Datetime",
+   "label": "Sent At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sent_via",
+   "fieldtype": "Data",
+   "label": "Sent Via",
+   "read_only": 1,
+   "description": "Which WhatsApp app carried it. The two do not mean the same thing by \"sent\" — see cosmestics.api.whatsapp_providers."
+  },
+  {
+   "fieldname": "column_break_delivery",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_error",
+   "fieldtype": "Small Text",
+   "label": "Last Error",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Link",
+   "label": "About Document",
+   "options": "DocType",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reference_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Document",
+   "options": "reference_doctype",
+   "read_only": 1
+  }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
@@ -82,8 +156,23 @@
  "name": "Cosmestics Outbound Message",
  "owner": "Administrator",
  "permissions": [
-  {"create": 1, "delete": 1, "email": 1, "export": 1, "print": 1, "read": 1, "report": 1, "role": "System Manager", "share": 1, "write": 1},
-  {"read": 1, "report": 1, "role": "Cosmestics Analytics"}
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Cosmestics Analytics"
+  }
  ],
  "sort_field": "creation",
  "sort_order": "DESC",

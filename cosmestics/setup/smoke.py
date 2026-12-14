@@ -407,18 +407,24 @@ def _quote_without_stock(r, item):
 		print("  SKIP: no item group to create a test item in")
 		return
 
-	code = f"SMOKE-NOSTOCK-{frappe.generate_hash(length=6)}"
+	# One fixed code, reused run after run. A fresh hash each time left a trail
+	# of never-stocked items in the catalogue, and any later check that reaches
+	# for "a sales item" can pick one of them up and fail on it.
+	code = "SMOKE-NOSTOCK"
 	try:
-		dry = frappe.get_doc(
-			{
-				"doctype": "Item",
-				"item_code": code,
-				"item_name": "Smoke Never Stocked",
-				"item_group": group,
-				"stock_uom": uom or "Nos",
-				"is_stock_item": 1,
-			}
-		).insert()
+		if frappe.db.exists("Item", code):
+			dry = frappe.get_doc("Item", code)
+		else:
+			dry = frappe.get_doc(
+				{
+					"doctype": "Item",
+					"item_code": code,
+					"item_name": "Smoke Never Stocked",
+					"item_group": group,
+					"stock_uom": uom or "Nos",
+					"is_stock_item": 1,
+				}
+			).insert()
 	except Exception as e:
 		r.check("a never-stocked test item can be created", False, f"{type(e).__name__}: {e}")
 		return
@@ -727,7 +733,17 @@ def _payment_dates(r):
 	)
 	if not customer:
 		return
-	item = frappe.db.get_value("Item", {"is_sales_item": 1, "disabled": 0, "is_stock_item": 1}, "name")
+	# Any stock item will not do: this sells three of them, so the item has to
+	# have three to sell. Picking the first sales item in the table eventually
+	# picked the deliberately never-stocked one the quote check leaves behind
+	# and aborted the run on an out-of-stock refusal.
+	from cosmestics.setup.install import _default_warehouse
+
+	picked = _stocked_item(_default_warehouse())
+	if not picked:
+		print("  SKIP: nothing on the shelf to sell")
+		return
+	item = picked.item_code
 	from cosmestics.api.pos import submit_sale
 
 	submit_sale(
@@ -811,15 +827,23 @@ def _outbox(r):
 	)
 	r.check("…and a plain success still is", N._succeeded({"status": "success"}) is True, "accepted")
 
-	real_send, real_available, real_warm = N._send_once, N._integration_available, N.warm_up
-	real_backoff, real_attempts = N.BACKOFF_SECONDS, N.SEND_ATTEMPTS
+	# The seam moved: sends now go through the provider switch, so that is what
+	# is stubbed. Stubbing it also keeps this suite off the wire — this site
+	# holds real WhatsApp credentials, and a test that reached the bridge would
+	# message real people.
+	from cosmestics.api import whatsapp_providers as P
+
+	real_send, real_order, real_warm = P.send_text, P.order, P.warm
+	real_attempts = dict(P.ATTEMPTS)
 	down = {"on": True}
-	N._send_once = lambda to, msg, sender: (
-		{"status": "error", "message": "Subscription expired"} if down["on"] else {"status": "success"}
+	P.send_text = lambda provider, to, message, sender=None: (
+		(False, {"status": "error", "message": "Subscription expired"})
+		if down["on"]
+		else (True, {"status": "success"})
 	)
-	N._integration_available = lambda: True
-	N.warm_up = lambda: True
-	N.BACKOFF_SECONDS, N.SEND_ATTEMPTS = [], 1
+	P.order = lambda: (P.INTEGRATION,)
+	P.warm = lambda provider: None
+	P.ATTEMPTS = {P.INTEGRATION: 1, P.AZZIR: 1}
 	try:
 		with N.outbound("Statement", "Smoke Party"):
 			N.send_text("254700000123", "Your statement")
@@ -868,8 +892,107 @@ def _outbox(r):
 				"not refused",
 			)
 	finally:
-		N._send_once, N._integration_available, N.warm_up = real_send, real_available, real_warm
-		N.BACKOFF_SECONDS, N.SEND_ATTEMPTS = real_backoff, real_attempts
+		P.send_text, P.order, P.warm = real_send, real_order, real_warm
+		P.ATTEMPTS = real_attempts
+
+	_whatsapp_failover(r)
+
+
+def _whatsapp_failover(r):
+	"""The backup road, and the switch that chooses it.
+
+	The shop ran on one WhatsApp app. When its bridge was down every notice the
+	till raised was lost with it, and there was nothing to switch to. There are
+	two now, so what has to hold is: a refusal by the first does not end the
+	message, a shop pinned to one app is not quietly moved off it, and a site
+	with neither configured still sells.
+
+	Nothing here reaches the wire. The providers are stubbed at
+	`whatsapp_providers`, which is also the only honest way to simulate an
+	outage — and this site holds real WhatsApp credentials, so a test that
+	actually sent would message real people.
+	"""
+	from cosmestics.api import notifications as N
+	from cosmestics.api import whatsapp_providers as P
+
+	print()
+	real = (P.send_text, P.order, P.warm, dict(P.ATTEMPTS), P.setting)
+	tried = []
+
+	def stub_send(provider, to, message, sender=None):
+		tried.append(provider)
+		# The integration is down; the backup works. The shape of the outage
+		# this was built for.
+		if provider == P.INTEGRATION:
+			return False, {"status": "error", "message": "Subscription expired"}
+		return True, {"queued": "WA-TEST-0001"}
+
+	P.send_text = stub_send
+	P.warm = lambda provider: None
+	P.ATTEMPTS = {P.INTEGRATION: 1, P.AZZIR: 1}
+	try:
+		# --- Automatic: the bridge refuses, the backup carries it -------------
+		tried.clear()
+		P.order = lambda: (P.INTEGRATION, P.AZZIR)
+		with N.outbound("Failover", "Smoke Party"):
+			ok = N.send_text("254700000999", "Your receipt")
+		r.check("a refusal by the first provider does not end the message", ok is True, str(ok))
+		r.check("…it tried the usual road first", tried[:1] == [P.INTEGRATION], str(tried))
+		r.check("…and fell back to the other one", P.AZZIR in tried, str(tried))
+
+		row = frappe.get_all(
+			"Cosmestics Outbound Message",
+			filters={"to_number": "254700000999"},
+			fields=["name", "status", "sent_via"],
+			order_by="creation desc",
+			limit=1,
+		)
+		r.check("the outbox says it went", bool(row) and row[0].status == "Sent",
+		        str(row and row[0].status))
+		# The two providers do not mean the same thing by "sent", so a row that
+		# does not say which one carried it cannot be read honestly later.
+		r.check("…and which app carried it",
+		        bool(row) and row[0].sent_via == P.LABELS[P.AZZIR], str(row and row[0].sent_via))
+
+		# --- Pinned to one app: no silent switch ------------------------------
+		tried.clear()
+		P.order = lambda: (P.INTEGRATION,)
+		with N.outbound("Pinned", "Smoke Party"):
+			ok = N.send_text("254700000998", "Your receipt")
+		r.check("a shop pinned to one app is not moved off it", ok is False, str(ok))
+		r.check("…and the other app was never asked", P.AZZIR not in tried, str(tried))
+
+		# --- Neither configured: the till still sells -------------------------
+		tried.clear()
+		P.order = lambda: ()
+		try:
+			with N.outbound("Nothing", "Smoke Party"):
+				ok = N.send_text("254700000997", "Your receipt")
+			raised = None
+		except Exception as e:
+			ok, raised = None, f"{type(e).__name__}: {e}"
+		r.check("with no provider at all, nothing raises", raised is None, str(raised))
+		r.check("…and the caller is told it did not go", ok is False, str(ok))
+		r.check("…without calling anything", tried == [], str(tried))
+
+		# --- The setting is what picks the order ------------------------------
+		P.order, P.setting = real[1], real[4]
+		for value, expected in (
+			("Automatic", (P.INTEGRATION, P.AZZIR)),
+			("Automatic (Azzir first)", (P.AZZIR, P.INTEGRATION)),
+			("WhatsApp Integration only", (P.INTEGRATION,)),
+			("Azzir WhatsApp only", (P.AZZIR,)),
+		):
+			P.setting = (lambda v: (lambda: v))(value)
+			r.check(f"setting {value!r} is honoured",
+			        P._ORDERS[P.setting()] == expected, str(P._ORDERS[P.setting()]))
+		# An unreadable or missing setting must behave as it always did, not
+		# throw on the way to a notification.
+		P.setting = real[4]
+		r.check("an unknown setting falls back to Automatic",
+		        P._ORDERS[P.DEFAULT_SETTING] == (P.INTEGRATION, P.AZZIR), P.DEFAULT_SETTING)
+	finally:
+		P.send_text, P.order, P.warm, P.ATTEMPTS, P.setting = real
 
 
 def _statement_reach(r):
