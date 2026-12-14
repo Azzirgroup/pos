@@ -28,6 +28,12 @@ REPORTS = [
 		"hint": "What actually moves, by quantity and revenue",
 	},
 	{
+		"key": "item_buyers",
+		"label": "Who bought what",
+		"group": "Sales",
+		"hint": "Every item sold and the customers who bought it",
+	},
+	{
 		"key": "payment_modes",
 		"label": "Payment modes",
 		"group": "Sales",
@@ -182,6 +188,7 @@ def run(
 	fn = {
 		"sales_summary": _sales_summary,
 		"top_items": _top_items,
+		"item_buyers": _item_buyers,
 		"payment_modes": _payment_modes,
 		"profit_margin": _profit_margin,
 		"cashier_sales": _cashier_sales,
@@ -284,6 +291,56 @@ def _top_items(days, _wh):
 			_text("Code", "item_code"),
 			_num("Qty sold", "qty"),
 			_money("Revenue", "revenue"),
+		],
+		"rows": rows,
+		"totals": {"revenue": sum(flt(r.revenue) for r in rows)},
+	}
+
+
+def _item_buyers(days, _wh):
+	"""Best sellers, with the names attached.
+
+	`_top_items` says a tub moved 40 units; it never says who carried them out,
+	so the follow-up question — would they take another? — had nowhere to be
+	asked. This is the same grouping one level finer: item *and* customer.
+
+	Revenue is `base_net_amount`, exactly as `_top_items` computes it, so a
+	manager reading both on the same screen can add this report's rows for an
+	item and get that report's figure for it. Billing on this site is VAT
+	inclusive, so using the gross `amount` here would have produced two numbers
+	that look like they should match and never do.
+
+	Returns are left in. A credit note carries negative qty and amount, so an
+	item bought and brought back nets itself off rather than standing as a sale
+	that never really happened.
+	"""
+	start, end = _window(days)
+	rows = frappe.db.sql(
+		"""select sii.item_code, max(sii.item_name) as item_name,
+		          si.customer, max(si.customer_name) as customer_name,
+		          sum(sii.qty) as qty, sum(sii.base_net_amount) as revenue,
+		          count(distinct si.name) as sales,
+		          max(si.posting_date) as last_bought
+		   from `tabSales Invoice Item` sii
+		   join `tabSales Invoice` si on si.name = sii.parent
+		   where si.docstatus = 1 and si.posting_date between %s and %s
+		   group by sii.item_code, si.customer
+		   order by revenue desc limit 500""",
+		(start, end),
+		as_dict=True,
+	)
+	for r in rows:
+		r.last_bought = str(r.last_bought) if r.last_bought else None
+		r.customer_name = r.customer_name or r.customer
+		r.item_name = r.item_name or r.item_code
+	return {
+		"columns": [
+			_text("Item", "item_name"),
+			_text("Customer", "customer_name"),
+			_num("Qty", "qty"),
+			_money("Revenue", "revenue"),
+			_num("Sales", "sales"),
+			_text("Last bought", "last_bought"),
 		],
 		"rows": rows,
 		"totals": {"revenue": sum(flt(r.revenue) for r in rows)},

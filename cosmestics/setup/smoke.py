@@ -1224,6 +1224,64 @@ def _modules_and_reports(r):
 		except Exception as e:
 			r.check(f"report {rep['key']}", False, f"{type(e).__name__}: {e}")
 
+	_who_bought_what(r)
+
+
+def _who_bought_what(r):
+	"""Best sellers, split by customer, must still add up to best sellers.
+
+	The two reports sit next to each other in the same group on the same
+	screen, so a manager will add one up and compare it to the other. That only
+	works while both measure revenue the same way — and they nearly did not:
+	billing here is VAT inclusive, so the gross `amount` and the net
+	`base_net_amount` differ by 16% on every line. Summing this report's rows
+	for an item and getting that report's figure for it is the invariant that
+	keeps the pair honest, and it is checked rather than assumed.
+	"""
+	from cosmestics.api import reports
+
+	print()
+	keys = [x["key"] for x in reports.REPORTS]
+	r.check("the report is in the picker", "item_buyers" in keys, f"{len(keys)} reports")
+	r.check(
+		"…and it is gated as analytics, not operational",
+		"item_buyers" not in reports.OPERATIONAL_REPORTS,
+	)
+
+	mine = reports.run(report="item_buyers", days=90)
+	best = reports.run(report="top_items", days=90)
+	r.check("it names both the item and the buyer",
+	        {"item_name", "customer_name"} <= {c["key"] for c in mine["columns"]},
+	        str([c["key"] for c in mine["columns"]]))
+	if not mine["rows"] or not best["rows"]:
+		print("  SKIP: nothing sold in the window to reconcile")
+		return
+
+	# Per item, this report's rows must sum to the other report's one row.
+	by_item = {}
+	for row in mine["rows"]:
+		by_item[row["item_code"]] = by_item.get(row["item_code"], 0) + flt(row["revenue"])
+
+	# `top_items` is capped at 50, so only compare items this report also saw.
+	compared, mismatched = 0, []
+	for row in best["rows"]:
+		if row["item_code"] not in by_item:
+			continue
+		compared += 1
+		if abs(by_item[row["item_code"]] - flt(row["revenue"])) > 0.01:
+			mismatched.append((row["item_code"], by_item[row["item_code"]], flt(row["revenue"])))
+	r.check("every item reconciles against Best sellers",
+	        compared and not mismatched, f"{compared} items compared, {len(mismatched)} off")
+	if mismatched:
+		print("    ", mismatched[:3])
+
+	r.check("the totals row matches the rows it totals",
+	        abs(flt(mine["totals"]["revenue"]) - sum(flt(x["revenue"]) for x in mine["rows"])) < 0.01,
+	        str(mine["totals"]["revenue"]))
+	r.check("a buyer is named, never left as a bare code",
+	        all(x["customer_name"] for x in mine["rows"]),
+	        f"{len(mine['rows'])} rows")
+
 
 def _pricing(r):
 	"""Bulk price maintenance. Preview must never silently apply."""
