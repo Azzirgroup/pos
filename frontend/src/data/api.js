@@ -538,9 +538,15 @@ export const listCreditCustomers = ({ days, limit } = {}) =>
 		limit: limit || 200,
 	})
 
-/** One customer's unpaid sales, oldest first — the order a payment applies in. */
-export const getCustomerCredit = ({ customer, days } = {}) =>
-	call('cosmestics.api.credit.customer_credit', { customer, days: days || 90 })
+/**
+ * One customer's unpaid sales, oldest first — the order a payment applies in.
+ *
+ * Deliberately sends no date window. What a customer owes is not a function of
+ * how far back the till is looking, and sending 90 days here once hid older
+ * debts from the pay screen entirely — see `credit.customer_credit`.
+ */
+export const getCustomerCredit = ({ customer } = {}) =>
+	call('cosmestics.api.credit.customer_credit', { customer })
 
 /**
  * Take money from a customer and let it reconcile itself against their oldest

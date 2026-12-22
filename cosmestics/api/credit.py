@@ -259,21 +259,80 @@ def customer_credit(customer: str, days: int = DEFAULT_DAYS) -> dict:
 	Oldest first rather than newest, deliberately: this is the order a payment
 	is going to be applied in, and a list that shows the opposite invites a
 	cashier to expect the opposite. See `pay_customer`.
+
+	## Why this asks the database itself rather than reusing `list_credit_sales`
+
+	It used to filter that function's output down to one customer, and inherited
+	two limits that belong to a browsing list and not to a named customer:
+	a 90-day window on `posting_date`, and a 500-row cap applied *across every
+	customer* before the filter ran. Either one could hide a debt completely.
+	A customer whose unpaid invoices were older than 90 days — or simply not
+	among the 500 most recent credit sales in a shop that makes hundreds —
+	came back with no rows at all, so Receivables showed them owing six figures
+	while the pay screen answered "does not owe anything" and refused the money.
+
+	An old debt is exactly the one somebody finally walks in to settle, so the
+	window was backwards. Filtering by customer in SQL costs nothing and there
+	is no reason to cap a single customer's own invoices.
+
+	`days` is accepted because callers pass it, and ignored: what a customer
+	owes is not a function of how far back the till happens to be looking.
 	"""
-	sales = list_credit_sales(days=days, this_shift=0, limit=500)
-	rows = [r for r in sales["rows"] if r["customer"] == customer]
-	rows.sort(key=lambda r: (r["date"], r["name"]))
+	rows = [
+		{
+			"name": r.name,
+			"customer": r.customer,
+			"customer_name": r.customer_name or r.customer,
+			"date": str(r.posting_date),
+			"due_date": str(r.due_date) if r.due_date else None,
+			"grand_total": flt(r.grand_total),
+			"outstanding": flt(r.outstanding_amount),
+			"paid": flt(r.grand_total) - flt(r.outstanding_amount),
+			"overdue": bool(r.due_date and frappe.utils.getdate(r.due_date) < frappe.utils.getdate(nowdate())),
+			"sold_by": r.owner,
+			"_tone": "bad" if (r.due_date and frappe.utils.getdate(r.due_date) < frappe.utils.getdate(nowdate())) else None,
+		}
+		for r in frappe.get_all(
+			"Sales Invoice",
+			filters={
+				"docstatus": 1,
+				"is_return": 0,
+				"customer": customer,
+				"outstanding_amount": (">", 0),
+			},
+			fields=[
+				"name",
+				"customer",
+				"customer_name",
+				"posting_date",
+				"due_date",
+				"grand_total",
+				"outstanding_amount",
+				"owner",
+			],
+			order_by="posting_date asc, creation asc",
+			limit=1000,
+		)
+	]
 
 	return {
 		"customer": customer,
-		"customer_name": rows[0]["customer_name"] if rows else customer,
+		"customer_name": rows[0]["customer_name"] if rows else _customer_name(customer),
 		"rows": rows,
+		# What the ledger says, which is the figure Receivables shows. It can be
+		# larger than the invoices (a debt carried in as an opening entry, with
+		# no invoice behind it) or smaller (money received and never matched).
+		"balance": flt(_ledger_balance([customer]).get(customer, 0)),
 		"totals": {
 			"count": len(rows),
 			"outstanding": flt(sum(r["outstanding"] for r in rows)),
 			"overdue": flt(sum(r["outstanding"] for r in rows if r["overdue"])),
 		},
 	}
+
+
+def _customer_name(customer: str) -> str:
+	return frappe.db.get_value("Customer", customer, "customer_name") or customer
 
 
 @frappe.whitelist(methods=["POST"])
@@ -318,7 +377,12 @@ def pay_customer(
 		frappe.throw(_("{0} is not a customer").format(customer))
 
 	owed = customer_credit(customer, days=days)
-	if not owed["rows"]:
+	# Refuse on what the *ledger* says, not on whether there happen to be
+	# invoices to point at. A debt carried in as an opening entry, or any other
+	# journal posting against the customer, is a real debt with no Sales Invoice
+	# behind it; refusing it told the shop a customer standing at the counter
+	# with money in hand owed nothing, while Receivables showed six figures.
+	if not owed["rows"] and flt(owed["balance"]) <= 0.005:
 		frappe.throw(_("{0} does not owe anything").format(customer))
 
 	settings = frappe.get_cached_doc("Cosmestics POS Settings")
@@ -373,7 +437,12 @@ def pay_customer(
 		# What could not be put against an invoice — an overpayment, sitting as
 		# an advance on the customer's account.
 		"unallocated": flt(max(remaining, 0), 2),
-		"outstanding": flt(max(owed["totals"]["outstanding"] - amount, 0), 2),
+		# What they still owe, from the ledger rather than from the invoices.
+		# Those two differ exactly when this payment was unusual — a debt with
+		# no invoice behind it reads 0 outstanding on the invoices while the
+		# customer plainly still owes the rest — and the ledger is the figure
+		# Receivables shows, so it is the one the shop will check this against.
+		"outstanding": flt(max(max(owed["balance"], owed["totals"]["outstanding"]) - amount, 0), 2),
 		"mode_of_payment": mode,
 		"movement": movement,
 	}
@@ -408,6 +477,12 @@ def _make_customer_payment_entry(customer, amount, allocation, mode, reference, 
 	rows is the part ERPNext has no single-call API for.
 	"""
 	from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+	# Nothing to point the money at: the debt is on the ledger without an
+	# invoice behind it, so the receipt goes on account and `apply_credits`
+	# can match it later if an invoice ever turns up.
+	if not allocation:
+		return _make_on_account_payment_entry(customer, amount, mode, reference, posting_date)
 
 	first = allocation[0]["invoice"]
 	pe = get_payment_entry("Sales Invoice", first, party_amount=amount)
@@ -449,6 +524,49 @@ def _make_customer_payment_entry(customer, amount, allocation, mode, reference, 
 	# After `set_missing_values`, which can recompute the pair from the
 	# references it now sees — and the shop handed over one amount, not the sum
 	# of what happened to fit.
+	pe.paid_amount = amount
+	pe.received_amount = amount
+	pe.set_amounts()
+	pe.insert(ignore_permissions=True)
+	pe.submit()
+	return pe.name
+
+
+def _make_on_account_payment_entry(customer, amount, mode, reference, posting_date=None):
+	"""A receipt from a customer with no open invoice to settle.
+
+	ERPNext's `get_payment_entry` builds an entry *from a document*, so there is
+	nothing for it to work from here. This is the one case the app has to
+	assemble itself: payment type, party, and the two accounts. It is an
+	ordinary unallocated Payment Entry — the same shape ERPNext produces when a
+	customer pays in advance — so Payment Reconciliation picks it up normally.
+	"""
+	company = frappe.defaults.get_user_default("Company") or frappe.defaults.get_global_default(
+		"company"
+	)
+	when = posting_date or nowdate()
+
+	pe = frappe.new_doc("Payment Entry")
+	pe.payment_type = "Receive"
+	pe.company = company
+	pe.party_type = "Customer"
+	pe.party = customer
+	pe.posting_date = when
+	# Without this ERPNext overwrites `posting_date` with today on validate.
+	pe.set_posting_time = 1
+	pe.mode_of_payment = mode
+	pe.reference_no = reference or f"{customer} payment"
+	pe.reference_date = when
+	pe.paid_from = frappe.db.get_value("Company", company, "default_receivable_account")
+	pe.paid_to = frappe.db.get_value(
+		"Mode of Payment Account", {"parent": mode, "company": company}, "default_account"
+	) or frappe.db.get_value("Company", company, "default_cash_account")
+	pe.paid_amount = amount
+	pe.received_amount = amount
+
+	pe.setup_party_account_field()
+	pe.set_missing_values()
+	# `set_missing_values` recomputes the pair from references it did not find.
 	pe.paid_amount = amount
 	pe.received_amount = amount
 	pe.set_amounts()

@@ -153,6 +153,7 @@ def _run(r):
 	_statement_reach(r)
 	_outbox(r)
 	_payment_dates(r)
+	_debt_the_pay_screen_could_not_see(r)
 	_no_double_posting(r, item)
 	_returns_split(r, item)
 
@@ -803,6 +804,138 @@ def _payment_dates(r):
 		        str(entry.mode_of_payment))
 		r.check("…and lands in that mode's account", entry.paid_to == chosen.default_account,
 		        str(entry.paid_to))
+
+
+def _debt_the_pay_screen_could_not_see(r):
+	"""Receivables said six figures; the pay screen said they owed nothing.
+
+	The shop could see a customer owing 99,110 on Receivables, open Receive
+	payment on that same customer, and be told "does not owe anything" — the
+	money could not be taken at all.
+
+	Two separate causes, both of them the pay screen looking at a narrower
+	slice than the ledger does. It filtered the till's browse list, which only
+	goes back 90 days and is capped at 500 rows across *every* customer; and it
+	refused outright when a debt had no Sales Invoice behind it, which is what
+	an opening balance carried in from the old books looks like.
+	"""
+	from frappe.utils import add_days, flt, nowdate
+
+	from cosmestics.api.credit import customer_credit, pay_customer
+	from cosmestics.api.parties import _balances, _company
+	from cosmestics.setup.install import _default_warehouse
+
+	print()
+	item = _stocked_item(_default_warehouse())
+	if not item:
+		print("  SKIP: nothing on the shelf to sell on credit")
+		return
+
+	def balance(c):
+		return flt(_balances("Customer", _company()).get(c, 0))
+
+	def customer(label):
+		return frappe.get_doc(
+			{"doctype": "Customer", "customer_name": label, "customer_type": "Individual"}
+		).insert(ignore_permissions=True).name
+
+	# --- A debt older than the window the pay screen used to look through ---
+	old = customer("Smoke Old Debt")
+	si = frappe.get_doc(
+		{
+			"doctype": "Sales Invoice",
+			"customer": old,
+			"posting_date": add_days(nowdate(), -120),
+			"due_date": add_days(nowdate(), -120),
+			"set_posting_time": 1,
+			"update_stock": 1,
+			"items": [
+				{"item_code": item.item_code, "qty": 2, "rate": 500, "warehouse": item.warehouse}
+			],
+		}
+	)
+	si.insert(ignore_permissions=True)
+	si.submit()
+
+	seen = customer_credit(old)
+	r.check(
+		"a debt older than 90 days is still on the pay screen",
+		len(seen["rows"]) == 1,
+		f"{len(seen['rows'])} row(s)",
+	)
+	r.check(
+		"…and the pay screen agrees with Receivables",
+		abs(flt(seen["balance"]) - balance(old)) < 0.005,
+		f"{seen['balance']} vs {balance(old)}",
+	)
+	taken = pay_customer(customer=old, amount=400)
+	r.check(
+		"…and the money can actually be taken against it",
+		len(taken["allocated"]) == 1,
+		str(taken["payment_entry"]),
+	)
+	r.check(
+		"…and it comes off that invoice",
+		flt(frappe.db.get_value("Sales Invoice", si.name, "outstanding_amount")) == 600,
+		str(frappe.db.get_value("Sales Invoice", si.name, "outstanding_amount")),
+	)
+
+	# --- A debt carried in with no invoice behind it ---
+	carried = customer("Smoke Carried Debt")
+	company = _company() or frappe.db.get_value("Company", {}, "name")
+	je = frappe.get_doc(
+		{
+			"doctype": "Journal Entry",
+			"voucher_type": "Journal Entry",
+			"company": company,
+			"posting_date": nowdate(),
+			"accounts": [
+				{
+					"account": frappe.db.get_value("Company", company, "default_receivable_account"),
+					"party_type": "Customer",
+					"party": carried,
+					"debit_in_account_currency": 99110,
+				},
+				{
+					"account": frappe.db.get_value("Company", company, "default_income_account"),
+					"credit_in_account_currency": 99110,
+				},
+			],
+		}
+	)
+	je.insert(ignore_permissions=True)
+	je.submit()
+
+	r.check("a debt with no invoice behind it is on Receivables", balance(carried) == 99110,
+	        str(balance(carried)))
+	paid = pay_customer(customer=carried, amount=50000)
+	entry = frappe.get_doc("Payment Entry", paid["payment_entry"])
+	r.check("…and the shop can still take the money", entry.docstatus == 1, entry.name)
+	r.check(
+		"…without inventing an invoice to put it against",
+		not entry.get("references"),
+		f"{len(entry.get('references') or [])} reference(s)",
+	)
+	r.check("…it sits on account instead", flt(entry.unallocated_amount) == 50000,
+	        str(entry.unallocated_amount))
+	r.check("…and the debt really comes down", balance(carried) == 49110, str(balance(carried)))
+	r.check(
+		"…and the receipt says what is still owed",
+		flt(paid["outstanding"]) == 49110,
+		str(paid["outstanding"]),
+	)
+
+	# --- Somebody who genuinely owes nothing is still refused ---
+	nil = customer("Smoke Owes Nothing")
+	try:
+		pay_customer(customer=nil, amount=100)
+		r.check("a customer who owes nothing is still refused", False, "accepted it")
+	except Exception as e:
+		r.check(
+			"a customer who owes nothing is still refused",
+			"does not owe anything" in str(e),
+			f"{type(e).__name__}",
+		)
 
 
 def _outbox(r):
