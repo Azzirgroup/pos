@@ -10,9 +10,8 @@ import LucidePlus from '~icons/lucide/plus'
  * "Move stock here", from an item card.
  *
  * Pick the store to take it from, say how many, send. What is sent is a
- * transfer *request* — nothing leaves the other store until the store keeper
- * approves it (`stock.approve_transfer`), and the card shows "Request sent"
- * meanwhile.
+ * transfer *request* — nothing leaves the other store until somebody
+ * moves the stock against it, and the card shows "Request sent" meanwhile.
  */
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -158,8 +157,8 @@ async function send() {
 						</span>
 					</div>
 					<p class="mt-2 text-p-xs text-ink-gray-5">
-						Only the amount you pick leaves the source store — the rest stays put. It moves
-						once the store keeper approves the request.
+						Only the amount you pick leaves the source store — the rest stays put. This
+						raises a request; the count changes when the stock is moved.
 					</p>
 				</div>
 

@@ -17,6 +17,7 @@ declare module 'vue' {
     CartPanel: typeof import('./src/components/CartPanel.vue')['default']
     CartPreview: typeof import('./src/components/CartPreview.vue')['default']
     ChartCard: typeof import('./src/components/charts/ChartCard.vue')['default']
+    ClearRequestsDialog: typeof import('./src/components/ClearRequestsDialog.vue')['default']
     CustomerLedger: typeof import('./src/components/CustomerLedger.vue')['default']
     CustomerSheet: typeof import('./src/components/CustomerSheet.vue')['default']
     DataTable: typeof import('./src/components/DataTable.vue')['default']

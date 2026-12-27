@@ -333,16 +333,6 @@ const printFormatOptions = computed(() =>
 					label="Convert to POS"
 					@click="convertToPos"
 				/>
-				<!-- A transfer waiting for the store keeper. -->
-				<Button
-					v-if="can('approve')"
-					theme="green"
-					variant="solid"
-					:icon-left="LucideCheck"
-					label="Approve & move stock"
-					:loading="busy === 'approve'"
-					@click="act('approve')"
-				/>
 				<Button
 					v-if="can('reject')"
 					theme="red"

@@ -405,7 +405,8 @@ DOCUMENTS = [
 		"group": "Purchasing",
 		"icon": "clipboard",
 		"date_field": "transaction_date",
-		"columns": ["name", "transaction_date", "material_request_type", "cosmestics_approval", "status", "per_ordered", "per_received"],
+		"columns": ["name", "transaction_date", "material_request_type", "status", "per_ordered", "per_received"],
+		"needs": ["cosmestics_approval"],
 		"detail": ["schedule_date", "set_from_warehouse", "set_warehouse", "cosmestics_for_customer", "company"],
 		"tables": [
 			("items", ["item_code", "item_name", "schedule_date", "qty", "ordered_qty", "uom", "warehouse"]),
@@ -847,7 +848,8 @@ def list_documents(
 	fields = ["name", "docstatus", "owner", "modified", entry["date_field"]]
 	if _has(doctype, "status"):
 		fields.append("status")
-	for f in entry["columns"]:
+	# `needs` is read to decide the row's actions and is not drawn as a column.
+	for f in entry["columns"] + entry.get("needs", []):
 		if f == "name" or _has(doctype, f):
 			fields.append(f)
 
@@ -1076,15 +1078,23 @@ def _actions_for(doctype: str, docstatus: int, perms: dict, row=None) -> list:
 	if perms["create"]:
 		actions.append("duplicate")
 	if doctype == "Material Request" and docstatus == 1 and row is not None:
-		approval = row.get("cosmestics_approval") if hasattr(row, "get") else None
-		if approval in ("Pending", "Rejected"):
-			# Nothing moves before the store keeper says so.
-			actions = [a for a in actions if a != "stock_entry"]
-		if approval == "Pending":
-			from cosmestics.api.stock import can_approve_transfers
+		from cosmestics.api.stock import PENDING, REJECTED, can_approve_transfers, is_untouched
 
-			if can_approve_transfers():
-				actions.extend(["approve", "reject"])
+		untouched = is_untouched(row)
+		if (
+			row.get("cosmestics_approval") == REJECTED
+			or row.get("status") == "Stopped"
+			or flt(row.get("per_ordered")) >= 100
+		):
+			# Turned down, stopped or all moved: there is nothing left to move.
+			actions = [a for a in actions if a != "stock_entry"]
+		# No "approve" here. The stock is moved against the request by whoever
+		# fetches it; the store keeper can still approve one from the desk.
+		if untouched and row.get("cosmestics_approval") == PENDING and can_approve_transfers():
+			actions.append("reject")
+		if not untouched:
+			# Something has moved, or it is already closed. ERPNext would refuse.
+			perms = {**perms, "cancel": False}
 	if submittable:
 		if docstatus == 0 and perms["submit"]:
 			actions.append("submit")
@@ -1810,10 +1820,10 @@ def run_action(key: str, name: str, action: str) -> dict:
 		doc.submit()
 		return {"name": doc.name, "docstatus": doc.docstatus, "message": _("{0} submitted").format(doc.name)}
 
-	if action in ("approve", "reject") and doctype == "Material Request":
-		from cosmestics.api.stock import approve_transfer, reject_transfer
+	if action == "reject" and doctype == "Material Request":
+		from cosmestics.api.stock import reject_transfer
 
-		return (approve_transfer if action == "approve" else reject_transfer)(doc.name)
+		return reject_transfer(doc.name)
 
 	if action == "cancel":
 		doc.cancel()

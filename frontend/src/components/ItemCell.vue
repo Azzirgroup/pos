@@ -262,6 +262,15 @@ const fallbackIcon = computed(() => {
 					{{ stockLabel }}
 				</span>
 			</div>
+			<!-- The item group, as the shop named it. Above the stores, on its own
+			     line, so a long name truncates instead of pushing the stock out. -->
+			<div
+				v-if="item.category"
+				class="mt-1 truncate text-[11px] leading-tight text-ink-gray-5"
+				:title="item.category"
+			>
+				{{ item.category }}
+			</div>
 			<!-- Stock standing in every store. This till's chip is outlined. -->
 			<div v-if="storeChips.length" class="mt-1 flex flex-wrap gap-1">
 				<span
@@ -281,7 +290,7 @@ const fallbackIcon = computed(() => {
 			</div>
 
 			<!-- Out here but held elsewhere: ask for it to be moved. Once asked,
-			     the card says so until the store keeper acts on it. -->
+			     the card says so until it has been moved. -->
 			<span
 				v-if="requested && out"
 				class="mt-1.5 flex items-center justify-center gap-1 rounded-md bg-surface-green-2 py-1.5 text-p-xs font-semibold text-ink-green-3"

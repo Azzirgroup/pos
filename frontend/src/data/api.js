@@ -833,13 +833,20 @@ export const reconcileStock = ({ itemCode, qty, warehouse, reason }) =>
 		reason: reason || null,
 	})
 
-/** The card's "Move stock here" — a transfer request waiting for approval. */
+/** The card's "Move stock here" — raises a transfer request. */
 export const moveStockHere = ({ itemCode, fromWarehouse, qty }) =>
 	call('cosmestics.api.stock.move_stock_here', {
 		item_code: itemCode,
 		from_warehouse: fromWarehouse,
 		qty,
 	})
+
+/** Requests up to a date that would be cancelled or stopped. Changes nothing. */
+export const getOldRequests = (upto) => call('cosmestics.api.stock.old_requests', { upto })
+
+/** Close one batch of them; call again with `after` until `done`. */
+export const closeOldRequests = ({ upto, after }) =>
+	call('cosmestics.api.stock.close_old_requests', { upto, after: after || null })
 
 /** Accounts a landing charge may book to, and the default. */
 export const getLandedCostAccounts = (search) =>
