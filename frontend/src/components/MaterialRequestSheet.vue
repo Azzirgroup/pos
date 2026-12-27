@@ -4,8 +4,10 @@ import { Button } from 'frappe-ui'
 import { getDocument, listDocuments, runDocumentAction } from '@/data/api'
 import { useCartStore } from '@/stores/cart'
 import { useCatalogStore } from '@/stores/catalog'
+import { useSessionStore } from '@/stores/session'
 import { loadRequestIntoCart, loadSummary } from '@/utils/requestToCart'
 import BottomSheet from './BottomSheet.vue'
+import ClearRequestsDialog from './ClearRequestsDialog.vue'
 import DocumentFormSheet from './DocumentFormSheet.vue'
 import LucideClipboardList from '~icons/lucide/clipboard-list'
 import LucideSearch from '~icons/lucide/search'
@@ -36,12 +38,14 @@ const emit = defineEmits(['update:modelValue', 'converted', 'notify'])
 
 const cart = useCartStore()
 const catalog = useCatalogStore()
+const session = useSessionStore()
 
 const rows = ref([])
 const loading = ref(false)
 const search = ref('')
 const busyOne = ref('')
 const newOpen = ref(false)
+const clearOpen = ref(false)
 
 watch(
 	() => props.modelValue,
@@ -88,7 +92,7 @@ const visible = computed(() => rows.value)
 
 function toneFor(row) {
 	if (row.status === 'Stopped' || row.status === 'Cancelled') return 'bg-surface-gray-2 text-ink-gray-6'
-	if (row.per_received >= 100) return 'bg-surface-green-2 text-ink-green-3'
+	if (row.per_received >= 100 || row.status === 'Transferred') return 'bg-surface-green-2 text-ink-green-3'
 	if (row.docstatus === 0) return 'bg-surface-gray-3 text-ink-gray-7'
 	return 'bg-surface-amber-2 text-ink-amber-3'
 }
@@ -139,7 +143,6 @@ const CONFIRM = {
 	submit: (name) => `Submit ${name}? It cannot be edited afterwards.`,
 	cancel: (name) => `Cancel ${name}? This cannot be undone — you would have to amend it.`,
 	amend: (name) => `Amend ${name}? A new draft is created from it.`,
-	approve: (name) => `Approve ${name}? The stock moves between the stores now.`,
 	reject: (name) => `Reject ${name}? The request is stopped and nothing moves.`,
 }
 
@@ -150,13 +153,18 @@ async function act(row, action) {
 		const res = await runDocumentAction({ key: 'material-request', name: row.name, action })
 		emit('notify', { message: res.message || `${row.name} ${action}ed`, tone: 'good' })
 		await load()
-		// An approval moved stock; the cards should show it now, not next sync.
-		if (action === 'approve') catalog.syncStock()
+		// The cards say "Request sent"; bring them up to date now, not next sync.
+		catalog.syncStock()
 	} catch (e) {
 		emit('notify', { message: e.message || `Could not ${action} that request`, tone: 'bad' })
 	} finally {
 		busyOne.value = ''
 	}
+}
+
+function onCleared() {
+	load()
+	catalog.syncStock()
 }
 
 function onCreated() {
@@ -207,6 +215,15 @@ function onCreated() {
 				/>
 			</div>
 
+			<!-- After a stock count, what was asked for before it no longer counts. -->
+			<button
+				v-if="session.isStoreKeeper"
+				class="self-start text-p-xs font-medium text-ink-gray-6 underline underline-offset-2 hover:text-ink-gray-9"
+				@click="clearOpen = true"
+			>
+				Clear old requests
+			</button>
+
 			<p v-if="loading" class="py-8 text-center text-p-sm text-ink-gray-5">Loading…</p>
 			<p v-else-if="!visible.length" class="py-8 text-center text-p-sm text-ink-gray-5">
 				No requests in the last month. Create one above.
@@ -234,18 +251,6 @@ function onCreated() {
 									:class="toneFor(row)"
 								>
 									{{ row.docstatus === 0 ? 'Draft' : row.docstatus === 2 ? 'Cancelled' : row.status }}
-								</span>
-								<!-- A transfer waits for the store keeper; say where it stands. -->
-								<span
-									v-if="row.cosmestics_approval"
-									class="shrink-0 rounded-full px-2 py-0.5 text-p-xs font-medium"
-									:class="{
-										'bg-surface-amber-2 text-ink-amber-3': row.cosmestics_approval === 'Pending',
-										'bg-surface-green-2 text-ink-green-3': row.cosmestics_approval === 'Approved',
-										'bg-surface-red-2 text-ink-red-3': row.cosmestics_approval === 'Rejected',
-									}"
-								>
-									{{ row.cosmestics_approval === 'Pending' ? 'Awaiting approval' : row.cosmestics_approval }}
 								</span>
 							</div>
 							<div class="truncate text-p-xs text-ink-gray-5">
@@ -276,17 +281,8 @@ function onCreated() {
 							<LucideCheck class="h-3.5 w-3.5" />
 							{{ busyOne === row.name ? 'Working…' : 'Submit' }}
 						</button>
-						<!-- The store keeper's decision on a transfer. Offered only to them
-						     (the server decides), and only while it is waiting. -->
-						<button
-							v-if="allows(row, 'approve')"
-							class="flex items-center gap-1.5 rounded-md bg-surface-green-3 px-2.5 py-1.5 text-p-xs font-semibold text-ink-white transition-colors disabled:opacity-50"
-							:disabled="busyOne === row.name"
-							@click="act(row, 'approve')"
-						>
-							<LucideCheck class="h-3.5 w-3.5" />
-							{{ busyOne === row.name ? 'Working…' : 'Approve & move' }}
-						</button>
+						<!-- The store keeper turning a transfer down. Offered only to them
+						     (the server decides), and only while nothing has moved. -->
 						<button
 							v-if="allows(row, 'reject')"
 							class="flex items-center gap-1.5 rounded-md border border-outline-red-2 bg-surface-white px-2.5 py-1.5 text-p-xs font-semibold text-ink-red-3 transition-colors hover:bg-surface-red-1 disabled:opacity-50"
@@ -332,4 +328,6 @@ function onCreated() {
 		@created="onCreated"
 		@notify="emit('notify', { message: $event.message, tone: $event.tone })"
 	/>
+
+	<ClearRequestsDialog v-model="clearOpen" @cleared="onCleared" />
 </template>

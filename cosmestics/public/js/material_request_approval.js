@@ -1,14 +1,11 @@
-// A stock transfer request waits for the store keeper (`cosmestics_approval`).
-// The same two actions the till offers: Approve moves the stock, Reject stops
-// the request. The server decides who may — see `cosmestics.api.stock`.
+// Approve moves a whole transfer request in one step, Reject stops it. Offered
+// only while nothing has moved against it: stock is also moved with an ordinary
+// Stock Entry, and then there is nothing left to decide. The server decides who
+// may — see `cosmestics.api.stock`.
 frappe.ui.form.on("Material Request", {
 	refresh(frm) {
 		if (frm.doc.docstatus !== 1 || frm.doc.cosmestics_approval !== "Pending") return;
-
-		frm.dashboard.set_headline_alert(
-			__("This transfer is waiting for approval. Nothing moves until it is approved."),
-			"orange"
-		);
+		if (flt(frm.doc.per_ordered) > 0 || flt(frm.doc.per_received) > 0 || frm.doc.status === "Stopped") return;
 
 		frm.add_custom_button(__("Approve & move stock"), () => {
 			frappe.confirm(__("Approve {0} and move the stock now?", [frm.doc.name]), () =>

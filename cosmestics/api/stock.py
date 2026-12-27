@@ -2,7 +2,7 @@
 
 import frappe
 from frappe import _
-from frappe.utils import add_to_date, flt, nowdate
+from frappe.utils import add_to_date, cint, flt, getdate, nowdate
 
 
 @frappe.whitelist()
@@ -366,6 +366,23 @@ def mark_transfer_pending(doc, method=None):
 		doc.cosmestics_approval = PENDING
 
 
+def is_untouched(row) -> bool:
+	"""Whether a submitted request is still only a request.
+
+	False once anything has moved or arrived against it, or somebody has
+	stopped, approved or rejected it. ERPNext's own figures decide, not
+	`cosmestics_approval`: stock is often moved with a plain Stock Entry, which
+	completes the request and never touches that field.
+	"""
+	return (
+		cint(row.get("docstatus")) == 1
+		and flt(row.get("per_ordered")) <= 0
+		and flt(row.get("per_received")) <= 0
+		and row.get("status") not in ("Stopped", "Cancelled")
+		and row.get("cosmestics_approval") not in (APPROVED, REJECTED)
+	)
+
+
 def _pending_transfer(name):
 	doc = frappe.get_doc("Material Request", name)
 	if doc.docstatus != 1:
@@ -376,6 +393,8 @@ def _pending_transfer(name):
 		frappe.throw(
 			_("{0} is not waiting for approval ({1})").format(name, doc.get("cosmestics_approval") or _("no approval needed"))
 		)
+	if not is_untouched(doc):
+		frappe.throw(_("{0} has already been moved or stopped ({1})").format(name, _(doc.status)))
 	return doc
 
 
@@ -448,21 +467,129 @@ def reject_transfer(name: str, reason: str | None = None) -> dict:
 
 
 def pending_in(item_codes: list, warehouse: str | None) -> dict:
-	"""{item_code: qty} already requested into `warehouse` and awaiting approval."""
+	"""{item_code: qty} asked for into `warehouse` and still to come.
+
+	Only what is left: a line partly moved counts for the rest of it, and a
+	request that was stopped or fully moved counts for nothing.
+	"""
 	if not warehouse or not item_codes:
 		return {}
 	rows = frappe.db.sql(
-		"""select mri.item_code, sum(mri.stock_qty) as qty
+		"""select mri.item_code, sum(greatest(mri.stock_qty - ifnull(mri.ordered_qty, 0), 0)) as qty
 		   from `tabMaterial Request Item` mri
 		   join `tabMaterial Request` mr on mr.name = mri.parent
 		   where mr.docstatus = 1 and mr.material_request_type = 'Material Transfer'
-		     and mr.cosmestics_approval = 'Pending'
+		     and mr.cosmestics_approval = 'Pending' and ifnull(mr.status, '') != 'Stopped'
 		     and mri.warehouse = %(wh)s and mri.item_code in %(codes)s
 		   group by mri.item_code""",
 		{"wh": warehouse, "codes": item_codes},
 		as_dict=True,
 	)
 	return {r.item_code: flt(r.qty) for r in rows}
+
+
+# --------------------------------------------------------------------------
+# Requests that no longer count
+# --------------------------------------------------------------------------
+
+#: Closed per call. Each one is a real cancel or stop, so a long list is worked
+#: through in short requests rather than one that times out half way.
+CLOSE_BATCH = 25
+
+
+def _old_requests(upto):
+	from cosmestics.permissions import STORE_KEEPER, require
+
+	require(STORE_KEEPER, _("Only a store keeper can clear old requests."))
+	if not upto:
+		frappe.throw(_("Choose the last date to clear"))
+	upto = getdate(upto)
+	if upto > getdate(nowdate()):
+		frappe.throw(_("The date cannot be in the future"))
+	return {
+		"docstatus": 1,
+		"transaction_date": ("<=", upto),
+		"per_ordered": ("<", 100),
+		"per_received": ("<", 100),
+		"status": ("not in", ("Stopped", "Cancelled")),
+	}
+
+
+@frappe.whitelist()
+def old_requests(upto: str) -> dict:
+	"""What `close_old_requests` would do for this date. Changes nothing."""
+	rows = frappe.get_all(
+		"Material Request",
+		filters=_old_requests(upto),
+		fields=["material_request_type", "per_ordered", "per_received"],
+		limit_page_length=0,
+	)
+	types = {}
+	cancel = 0
+	for r in rows:
+		cancel += flt(r.per_ordered) <= 0 and flt(r.per_received) <= 0
+		types[r.material_request_type] = types.get(r.material_request_type, 0) + 1
+	return {
+		"total": len(rows),
+		"cancel": cancel,
+		"stop": len(rows) - cancel,
+		"types": types,
+		"drafts": frappe.db.count(
+			"Material Request", {"docstatus": 0, "transaction_date": ("<=", getdate(upto))}
+		),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def close_old_requests(upto: str, after: str | None = None) -> dict:
+	"""Clear requests dated up to and including `upto`, a batch at a time.
+
+	For after a stock count: what was asked for before it no longer means
+	anything, but stays on the item cards as "Request sent" and stops people
+	asking again. A request nothing has moved against is cancelled. One partly
+	moved cannot be — its Stock Entry is real — so it is stopped: what arrived
+	stays, and the rest is no longer expected. The same goes for one another
+	document points at. No stock moves either way.
+
+	`after` is the last name handled. The caller repeats until `done`; a request
+	that could not be closed is reported and passed over, not retried for ever.
+	"""
+	filters = _old_requests(upto)
+	if after:
+		filters["name"] = (">", after)
+	names = frappe.get_all(
+		"Material Request", filters=filters, pluck="name", order_by="name asc", limit_page_length=CLOSE_BATCH
+	)
+	out = {"cancelled": 0, "stopped": 0, "failed": [], "after": names[-1] if names else after}
+	out["done"] = len(names) < CLOSE_BATCH
+
+	for name in names:
+		frappe.db.savepoint("close_request")
+		try:
+			doc = frappe.get_doc("Material Request", name, for_update=True)
+			doc.flags.ignore_permissions = True
+			# Read again under the lock: somebody may have moved it since the list.
+			if doc.docstatus != 1 or doc.status == "Stopped" or flt(doc.per_ordered) >= 100:
+				continue
+			if flt(doc.per_ordered) <= 0 and flt(doc.per_received) <= 0:
+				try:
+					doc.cancel()
+					out["cancelled"] += 1
+					continue
+				except frappe.LinkExistsError:
+					# Quoted for, or otherwise pointed at. Stopping it is enough.
+					frappe.db.rollback(save_point="close_request")
+					frappe.clear_last_message()
+					doc = frappe.get_doc("Material Request", name)
+			doc.update_status("Stopped")
+			doc.add_comment("Comment", _("Closed: requests up to {0} no longer count").format(upto))
+			out["stopped"] += 1
+		except Exception as e:
+			frappe.db.rollback(save_point="close_request")
+			frappe.clear_last_message()
+			frappe.log_error(title=f"Old request not closed: {name}")
+			out["failed"].append({"name": name, "reason": frappe.utils.strip_html(str(e))[:200]})
+	return out
 
 
 def store_qtys(item_codes: list, warehouses: list) -> dict:
@@ -484,8 +611,8 @@ def store_qtys(item_codes: list, warehouses: list) -> dict:
 def move_stock_here(item_code: str, from_warehouse: str, qty: float) -> dict:
 	"""The card's "Move stock here": ask another store to send stock to this till.
 
-	A Material Transfer request, submitted and waiting for the store keeper —
-	nothing leaves the source store until it is approved.
+	A Material Transfer request, submitted. Nothing leaves the source store until
+	somebody moves the stock against it.
 	"""
 	from cosmestics.api.pos import selling_warehouse
 
@@ -509,7 +636,7 @@ def move_stock_here(item_code: str, from_warehouse: str, qty: float) -> dict:
 		"qty": qty,
 		"from_warehouse": from_warehouse,
 		"to_warehouse": here,
-		"message": _("{0} raised — {1} × {2} from {3}, waiting for approval").format(
+		"message": _("{0} raised — {1} × {2} from {3}").format(
 			res["name"], qty, item_code, from_warehouse
 		),
 	}

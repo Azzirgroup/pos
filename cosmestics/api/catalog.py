@@ -78,7 +78,7 @@ def get_catalog():
 				"elsewhere": flt(elsewhere.get(it.item_code)),
 				# {warehouse: qty} across the stores in `stores` below, non-zero only.
 				"by_store": by_store.get(it.item_code) or {},
-				# Already asked for and waiting on approval.
+				# Already asked for and still to come.
 				"pending_in": flt(pending.get(it.item_code)),
 				"barcodes": barcodes.get(it.item_code, []),
 				# Passed through exactly as the Item carries it. See `_images`
@@ -344,14 +344,16 @@ def stock_levels(since: str | None = None) -> dict:
 	stores = [w["name"] for w in _card_stores(warehouse)]
 	by_store = store_qtys(moved, stores) if moved else {}
 
-	# Requests approved or rejected since — the card's "Request sent" has to
-	# clear even when no stock moved into this store.
-	requested = frappe.get_all(
-		"Material Request Item",
-		filters={"warehouse": warehouse, "modified": (">=", since)} if since else {"warehouse": warehouse},
-		pluck="item_code",
-		distinct=True,
-		limit_page_length=0,
+	# Requests moved, stopped, rejected or cancelled since — the card's "Request
+	# sent" has to clear even when no stock moved into this store. Both dates are
+	# read: stopping a request touches the request and none of its lines.
+	requested = frappe.db.sql_list(
+		"""select distinct mri.item_code
+		   from `tabMaterial Request Item` mri
+		   join `tabMaterial Request` mr on mr.name = mri.parent
+		   where mri.warehouse = %(wh)s"""
+		+ (" and (mr.modified >= %(since)s or mri.modified >= %(since)s)" if since else ""),
+		{"wh": warehouse, "since": since},
 	)
 	changed = list(set(moved) | set(requested))
 	pending = pending_in(changed, warehouse) if changed else {}

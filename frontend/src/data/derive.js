@@ -54,7 +54,7 @@ export function decorate(row) {
 		elsewhere: Number(row.elsewhere) || 0,
 		/** {warehouse: qty} across the stores the cards list. */
 		byStore: row.by_store || {},
-		/** Requested into this store and waiting for approval. */
+		/** Requested into this store and still to come. */
 		pendingIn: Number(row.pending_in) || 0,
 		barcodes,
 		uom: row.uom || 'Nos',
